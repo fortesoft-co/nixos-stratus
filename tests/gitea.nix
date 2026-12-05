@@ -308,7 +308,8 @@ pkgs.testers.runNixOSTest {
       api = "http://127.0.0.1:9000/api/v3"
       auth = "-H 'Authorization: Bearer test-api-token-0123456789'"
       gitea_cli = "sudo -u gitea gitea --work-path /var/lib/gitea --config /var/lib/gitea/custom/conf/app.ini"
-      sql = "sudo -u gitea ${pkgs.sqlite}/bin/sqlite3 /var/lib/gitea/data/gitea.db"
+      # Gitea writes the same file: wait for its locks.
+      sql = "sudo -u gitea ${pkgs.sqlite}/bin/sqlite3 -cmd '.timeout 5000' /var/lib/gitea/data/gitea.db"
       secret_file = "/var/lib/stratus/secrets/gitea-oidc"
 
       def get(path):
