@@ -20,7 +20,7 @@ domain, a secret, who gets in) and turn an app on.
 
 | App | Options | What it's wired to |
 |---|---|---|
-| [Gitea](docs/gitea.md) | `services.stratus.gitea` | A vhost with a certificate, public or LAN-only; sign-in only through Authentik, gated by group; accounts that follow the directory; git over the host's sshd |
+| [Gitea](docs/gitea.md) | `services.stratus.gitea` | A vhost with a certificate, public or LAN-only; sign-in only through Authentik, gated by group; accounts that follow who may use it; git over the host's sshd |
 
 An app's own NixOS options (`services.gitea`, …) are still there for everything
 else: package, database, where its data lives. stratus only sets defaults, plus
@@ -84,13 +84,13 @@ input: two different revisions of it can't be loaded together.
 ```nix
 # apps.nix
 {
-  services.stratus.gitea = {
-    enable = true;
-    domain = "git.lan.example.com";
-    sso.clientSecretFile = "/run/secrets/gitea-oidc";
-  };
+  services.stratus.gitea.enable = true; # https://git.example.com
 
-  services.firn.directory.users.alice.groups = [ "git-users" "git-admins" ];
+  services.firn.authentik.users.alice = {
+    id = "6f1c2b0a-4d1e-4c55-9a53-0b7c1f3f2d11"; # uuidgen, once
+    uidNumber = 20001;
+    groups = [ "firn_members" "stratus_git_users" ];
+  };
 }
 ```
 
@@ -108,7 +108,7 @@ nix flake check
 
 | Check | What it proves |
 |---|---|
-| `gitea` | Served under its name, with nothing shown before sign-in; large pushes over HTTPS with a token; git over sshd, with the Gitea user held to its keys and other users unaffected; the Authentik client and Gitea's login source come from config; a full sign-in creates the account; someone outside the group gets none; a changed provider ID still lands on the same account; leaving the group blocks sign-in and tokens, and coming back lifts it, while an admin's block stays; every name Gitea holds is published; the client secret is on no command line |
+| `gitea` | `git.<domain>` with stratus's groups and numbers; served under its name, with nothing shown before sign-in; large pushes over HTTPS with a token; git over sshd, with the Gitea user held to its keys and other users unaffected; the Authentik client and Gitea's login source come from config, with a client secret made on the host; a full sign-in creates the account under the person's ID; someone outside the group gets none; leaving the group blocks sign-in and tokens, and coming back lifts it, while an admin's block stays; every name Gitea holds is published; the client secret is on no command line |
 | `foundation` | firn on, with stratus's defaults, each overridable; Authentik at `auth.<domain>`, public once an app is; certificates need a DNS host's token, any of lego's; a public app needs a tunnel; the secrets nobody types made once, root-only, never replaced, and a path of yours wins; `stratus_monitor` shipped with fixed values; names starting with `stratus` refused |
 | `docs` | Every option is in its page; every link resolves; the [options reference](docs/reference) matches the modules, rewritten with `nix run .#update-reference` (no VM) |
 

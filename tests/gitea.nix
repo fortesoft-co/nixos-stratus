@@ -1,13 +1,12 @@
-# services.stratus.gitea on nixos-firn. Served by nginx under its name
-# (pushes bigger than nginx's default body limit, nothing shown to strangers), git over the host's sshd with
-# the Gitea user held to its keys, and the whole sign-in: Gitea's login
-# source and Authentik's client come from config, a full sign-in (Gitea →
-# Authentik login → back with a code Gitea redeems with the client secret)
-# creates a signed-in Gitea user, and someone outside requiredGroup gets no
-# account. Then the provider switches the ID it sends (firn's directory ID,
-# via a specialisation) and the same person still lands on the same account,
-# linked through the subject map. Blocking and held names run through
-# services.firn.accounts with this module's adapter.
+# services.stratus.gitea on the foundation. Served by nginx under its name
+# (pushes bigger than nginx's default body limit, nothing shown to
+# strangers), git over the host's sshd with the Gitea user held to its keys,
+# and the whole sign-in: Gitea's login source and Authentik's client come
+# from config, with a client secret made on the host; a full sign-in (Gitea
+# → Authentik login → back with a code Gitea redeems with the client
+# secret) creates a Gitea account under the person's declared ID, and
+# someone outside the group gets none. Blocking and held names run through
+# services.firn.appAccess with this module's adapter.
 #
 # Sign-in runs over plain HTTP on loopback: there is no ACME here, and Gitea
 # wouldn't trust the placeholder certificates.
@@ -16,8 +15,56 @@
   self,
 }:
 let
-  # A minimal browser: follows redirects with one cookie jar, and drives
-  # Authentik's flow executor API whenever it lands on a flow page.
+  inherit (pkgs) lib;
+
+  ids = {
+    alice = "aaaaaaaa-0000-4000-8000-00000000000a";
+    bob = "bbbbbbbb-0000-4000-8000-00000000000b";
+  };
+
+  base = {
+    security.acme = {
+      acceptTerms = true;
+      defaults.email = "admin@example.com";
+    };
+    services.firn.dns.upstreamServers = [ "127.0.0.53" ];
+    services.firn.tunnelConfig.cloudflare.dnsTokenFile = "/run/test-secrets/dns-token";
+    services.stratus = {
+      enable = true;
+      domain = "example.com";
+      address = "127.0.0.1";
+      secrets.generate = true;
+    };
+    services.stratus.gitea.enable = true;
+  };
+
+  evalWith =
+    extra:
+    (import "${pkgs.path}/nixos/lib/eval-config.nix" {
+      system = pkgs.stdenv.hostPlatform.system;
+      modules = [
+        self.nixosModules.gitea
+        base
+        {
+          boot.loader.grub.enable = false;
+          fileSystems."/" = {
+            device = "/dev/null";
+            fsType = "ext4";
+          };
+          system.stateVersion = "26.05";
+        }
+        extra
+      ];
+    }).config;
+  failing = c: map (a: a.message) (lib.filter (a: !a.assertion) c.assertions);
+
+  plain = evalWith { };
+  g = plain.services.stratus.gitea;
+  ak = plain.services.firn.authentik;
+  mine = evalWith { services.stratus.gitea.sso.clientSecretFile = "/run/mine"; };
+  public = evalWith { services.stratus.gitea.public = true; };
+  noGenerate = evalWith { services.stratus.secrets.generate = lib.mkForce false; };
+
   signIn = pkgs.writeText "sign-in.py" ''
     import http.cookiejar, json, sys, urllib.parse, urllib.request
 
@@ -98,20 +145,63 @@ let
     print("signed in")
   '';
 in
+# Named under the foundation's domain, with the groups stratus ships.
+assert failing plain == [ ];
+assert g.domain == "git.example.com" && g.ssh.domain == "git.example.com";
+assert plain.services.gitea.settings.server.ROOT_URL == "https://git.example.com/";
+assert ak.groups.stratus_git_users.gidNumber == 29501;
+assert ak.groups.stratus_git_admins.gidNumber == 29502;
+assert ak.oidcClients.gitea.groups == [ "stratus_git_users" ];
+assert ak.joining.offeredGroups == [ "stratus_git_users" ];
+assert plain.services.firn.appAccess.gitea.groups == [ "stratus_git_users" ];
+# Its client secret is made on the host, unless it's yours.
+assert g.sso.clientSecretFile == "/var/lib/stratus/secrets/gitea-oidc";
+assert ak.oidcClients.gitea.clientSecretFile == g.sso.clientSecretFile;
+assert
+  lib.attrNames plain.services.stratus.secrets.generated == [
+    "authentik-secret-key"
+    "gitea-oidc"
+  ];
+assert
+  lib.sort lib.lessThan plain.systemd.services.stratus-secrets.requiredBy == [
+    "authentik-provider-secret-setup.service"
+    "authentik-secrets.service"
+    "gitea.service"
+  ];
+assert
+  !(mine.services.stratus.secrets.generated ? gitea-oidc)
+  && mine.services.firn.authentik.oidcClients.gitea.clientSecretFile == "/run/mine";
+assert lib.any (lib.hasInfix "gitea.sso.clientSecretFile: set it") (failing noGenerate);
+# Public: through the tunnel, with Authentik's login public too.
+assert lib.any (lib.hasInfix "gitea is public, which needs a tunnel") (failing public);
+assert public.services.firn.web.vhosts."git.example.com".public;
+assert public.services.firn.authentik.dashboard.publicDomain == "auth.example.com";
+# Its groups are stratus's: fixed, and the names nobody else may use.
+assert lib.any (lib.hasInfix "stratus_git_users: gidNumber changed") (
+  failing (evalWith {
+    services.firn.authentik.groups.stratus_git_users.gidNumber = lib.mkForce 20500;
+  })
+);
+assert
+  failing (evalWith {
+    services.stratus.gitea.sso.requiredGroup = "developers";
+    services.firn.authentik.groups.developers.gidNumber = 20500;
+  }) == [ ];
 pkgs.testers.runNixOSTest {
   name = "stratus-gitea";
 
   nodes.machine =
-    { config, lib, pkgs, ... }:
     {
-      imports = [ self.nixosModules.default ];
-
-      # Before: Authentik sends its hashed ID. The specialisation is the
-      # switch to the directory's ID.
-      services.firn.authentik.directorySource.idAttribute = lib.mkDefault null;
-      specialisation.directory-ids.configuration = {
-        services.firn.authentik.directorySource.idAttribute = "entryUUID";
-      };
+      config,
+      lib,
+      pkgs,
+      ...
+    }:
+    {
+      imports = [
+        self.nixosModules.gitea
+        base
+      ];
 
       virtualisation.memorySize = 6144;
       virtualisation.cores = 4;
@@ -127,66 +217,57 @@ pkgs.testers.runNixOSTest {
       systemd.services.test-secrets = {
         wantedBy = [ "multi-user.target" ];
         before = [
-          "lldap.service"
-          "firn-directory-provision.service"
-          "authentik-directory-source-setup.service"
           "authentik-secrets.service"
-          "authentik-provider-secret-setup.service"
-          "gitea.service"
+          "firn-users.service"
         ];
+        requiredBy = [ "authentik-secrets.service" ];
         serviceConfig.Type = "oneshot";
+        serviceConfig.RemainAfterExit = true;
         script = ''
           install -d -m 0700 /run/test-secrets
           umask 077
-          echo 'test-secret-key-0123456789abcdef0123456789abcdef' > /run/test-secrets/ak-secret
           echo 'akadmin-password-1' > /run/test-secrets/ak-admin
           echo 'test-api-token-0123456789' > /run/test-secrets/ak-token
-          echo 'gitea-client-secret-0123456789' > /run/test-secrets/gitea-client
-          echo 'lldap-admin-password-1' > /run/test-secrets/lldap-admin
+          echo 'unused' > /run/test-secrets/dns-token
           echo 'alice-password-123' > /run/test-secrets/alice
-          echo 'bind-password-xyz' > /run/test-secrets/bind
+          echo 'bob-password-123' > /run/test-secrets/bob
         '';
       };
-      systemd.services.lldap.requires = [ "test-secrets.service" ];
-
-      services.firn.directory = {
-        enable = true;
-        baseDn = "dc=example,dc=com";
-        adminPasswordFile = "/run/test-secrets/lldap-admin";
-        groups.git-users = { };
-        users.alice = {
-          email = "alice@example.com";
-          displayName = "Alice";
-          groups = [ "git-users" ];
-          initialPasswordFile = "/run/test-secrets/alice";
-        };
-      };
-      systemd.services.authentik-secrets.requires = [ "test-secrets.service" ];
-      systemd.services.gitea.requires = [ "test-secrets.service" ];
+      # The test changes groups in Authentik's UI and keeps them so: the
+      # declared groups aren't put back.
+      systemd.timers.firn-users.enable = false;
 
       services.firn.authentik = {
-        enable = true;
+        # Over plain HTTP on loopback, for the test's own browser.
         url = "http://127.0.0.1:9000";
-        secrets.AUTHENTIK_SECRET_KEY = "/run/test-secrets/ak-secret";
+        # The test's browser has no second factor.
+        mfa.enforce = false;
         bootstrap = {
           email = "admin@example.com";
           passwordFile = "/run/test-secrets/ak-admin";
           tokenFile = "/run/test-secrets/ak-token";
         };
-        directorySource = {
-          enable = true;
-          bindPasswordFile = "/run/test-secrets/bind";
+        users = {
+          alice = {
+            id = ids.alice;
+            email = "alice@example.com";
+            uidNumber = 20001;
+            groups = [
+              "firn_members"
+              "stratus_git_users"
+            ];
+            initialPasswordFile = "/run/test-secrets/alice";
+          };
+          bob = {
+            id = ids.bob;
+            email = "bob@example.com";
+            uidNumber = 20002;
+            groups = [ "firn_members" ];
+            initialPasswordFile = "/run/test-secrets/bob";
+          };
         };
       };
 
-      security.acme = {
-        acceptTerms = true;
-        defaults.email = "admin@example.com";
-      };
-      services.firn.web = {
-        enable = true;
-        acme.dnsCredentials.CLOUDFLARE_DNS_API_TOKEN = "/run/dns-token";
-      };
       services.cloudflared = {
         enable = true;
         tunnels.machine = {
@@ -194,8 +275,7 @@ pkgs.testers.runNixOSTest {
           default = "http_status:404";
         };
       };
-      # It can't connect here; only its ingress is checked (below). A failed
-      # unit would fail the switch to the specialisation.
+      # It can't connect here; only its ingress is checked (below).
       systemd.services.cloudflared-tunnel-machine.serviceConfig.ExecStart =
         lib.mkForce "${pkgs.coreutils}/bin/sleep infinity";
       services.openssh.enable = true;
@@ -203,24 +283,16 @@ pkgs.testers.runNixOSTest {
       services.openssh.extraConfig = lib.mkOrder 2000 "AllowTcpForwarding yes";
 
       services.stratus.gitea = {
-        enable = true;
-        domain = "git.example.com";
         public = true;
-        sso = {
-          clientSecretFile = "/run/test-secrets/gitea-client";
-          # The first boot builds Authentik's DB; give discovery the max.
-          discoveryWait = 150;
-        };
+        # The first boot builds Authentik's DB; give discovery the max.
+        sso.discoveryWait = 150;
       };
       services.gitea.settings = {
         server.ROOT_URL = "http://127.0.0.1:3000/";
         session.COOKIE_SECURE = lib.mkForce false;
       };
-      # Subject map, members file and held names default from firn.
-      services.firn.accounts.gitea.dryRun = false;
-      systemd.services.gitea = {
-        serviceConfig.TimeoutStartSec = lib.mkForce "10min";
-      };
+      services.firn.appAccess.gitea.dryRun = false;
+      systemd.services.gitea.serviceConfig.TimeoutStartSec = lib.mkForce "10min";
     };
 
   testScript =
@@ -230,238 +302,184 @@ pkgs.testers.runNixOSTest {
     in
     assert ingress.service == "https://127.0.0.1:443";
     ''
-    import json
-    import shlex
+      import json
+      import shlex
 
-    api = "http://127.0.0.1:9000/api/v3"
-    auth = "-H 'Authorization: Bearer test-api-token-0123456789'"
-    gitea_cli = "sudo -u gitea gitea --work-path /var/lib/gitea --config /var/lib/gitea/custom/conf/app.ini"
+      api = "http://127.0.0.1:9000/api/v3"
+      auth = "-H 'Authorization: Bearer test-api-token-0123456789'"
+      gitea_cli = "sudo -u gitea gitea --work-path /var/lib/gitea --config /var/lib/gitea/custom/conf/app.ini"
+      sql = "sudo -u gitea ${pkgs.sqlite}/bin/sqlite3 /var/lib/gitea/data/gitea.db"
+      secret_file = "/var/lib/stratus/secrets/gitea-oidc"
 
-    machine.wait_for_unit("authentik.service")
-    machine.wait_for_open_port(9000, timeout=600)
-    machine.wait_for_unit("authentik-provider-secret-setup.service", timeout=600)
+      def get(path):
+          return json.loads(machine.succeed(f"curl -sf {auth} '{api}{path}'"))
 
-    with subtest("Authentik has the client, with the secret from the file"):
-        p = json.loads(machine.succeed(f"curl -sf {auth} '{api}/providers/oauth2/?name=gitea'"))["results"][0]
-        assert p["client_id"] == "gitea", p
-        assert p["client_secret"] == "gitea-client-secret-0123456789", "client secret not synced"
-        assert [u["url"] for u in p["redirect_uris"]] == ["http://127.0.0.1:3000/user/oauth2/Authentik/callback"], p
-        machine.succeed(f"curl -sf {auth} '{api}/core/applications/gitea/'")
+      def post(path, body):
+          out = machine.succeed(
+              f"curl -sf {auth} -X POST -H 'Content-Type: application/json'"
+              f" -d {shlex.quote(json.dumps(body))} '{api}{path}'"
+          )
+          return json.loads(out) if out.strip() else None
 
-    # Gitea may have started before Authentik answered; a restart is what a
-    # host would see on its next boot, with Authentik already up.
-    machine.wait_until_succeeds("curl -sf http://127.0.0.1:9000/application/o/gitea/.well-known/openid-configuration", timeout=300)
-    machine.systemctl("restart gitea.service")
-    machine.wait_for_unit("gitea.service")
-    machine.wait_for_open_port(3000)
+      def user(name):
+          return get(f"/core/users/?username={name}")["results"][0]
 
-    with subtest("Gitea's login source comes from config"):
-        out = machine.succeed(f"{gitea_cli} admin auth list")
-        assert "Authentik" in out and "OAuth2" in out, out
-        print(machine.succeed("journalctl -u gitea -b --no-pager | grep -F 'login source Authentik'"))
+      def group(name):
+          return get(f"/core/groups/?include_users=false&name={name}")["results"][0]
 
-    with subtest("password sign-in is off, the provider button is on"):
-        page = machine.succeed("curl -sf http://127.0.0.1:3000/user/login")
-        assert 'name="password"' not in page, "password form still shown"
-        assert "/user/oauth2/Authentik" in page, "no Authentik sign-in link"
+      machine.wait_for_unit("authentik.service")
+      machine.wait_for_open_port(9000, timeout=600)
+      machine.wait_for_unit("authentik-provider-secret-setup.service", timeout=600)
 
-    sign_in = "${pkgs.python3}/bin/python3 -I ${signIn} http://127.0.0.1:3000"
+      with subtest("Authentik has the client, with the secret made on the host"):
+          secret = machine.succeed(f"cat {secret_file}")
+          assert len(secret) == 64, repr(secret)
+          p = get("/providers/oauth2/?name=gitea")["results"][0]
+          assert p["client_id"] == "gitea", p
+          assert p["client_secret"] == secret, "client secret not the generated one"
+          assert [u["url"] for u in p["redirect_uris"]] == ["http://127.0.0.1:3000/user/oauth2/Authentik/callback"], p
+          machine.succeed(f"curl -sf {auth} '{api}/core/applications/gitea/'")
 
-    def gitea_users():
-        return [l.split()[1] for l in machine.succeed(f"{gitea_cli} admin user list").splitlines()[1:] if l.strip()]
+      with subtest("the groups stratus ships, with their numbers"):
+          machine.wait_until_succeeds(
+              f"curl -sf {auth} '{api}/core/groups/?name=stratus_git_admins' | jq -e '.results | length == 1'",
+              timeout=300,
+          )
+          assert group("stratus_git_users")["attributes"]["gidNumber"] == "29501"
+          assert group("stratus_git_admins")["attributes"]["gidNumber"] == "29502"
 
-    with subtest("signing in through Authentik lands signed in to Gitea"):
-        machine.wait_until_succeeds(
-            f"curl -sf {auth} '{api}/core/users/?username=alice' | jq -e '.results | length == 1'",
-            timeout=300,
-        )
-        machine.succeed(f"{sign_in} alice alice-password-123 >&2")
-        assert "alice" in gitea_users(), gitea_users()
+      # Gitea may have started before Authentik answered; a restart is what a
+      # host would see on its next boot, with Authentik already up.
+      machine.wait_until_succeeds("curl -sf http://127.0.0.1:9000/application/o/gitea/.well-known/openid-configuration", timeout=300)
+      machine.systemctl("restart gitea.service")
+      machine.wait_for_unit("gitea.service")
+      machine.wait_for_open_port(3000)
 
-    with subtest("someone outside requiredGroup gets no Gitea account"):
-        pk = json.loads(machine.succeed(
-            f"curl -sf {auth} -X POST -H 'Content-Type: application/json'"
-            " -d '{\"username\": \"bob\", \"name\": \"Bob\", \"email\": \"bob@example.com\"}'"
-            f" '{api}/core/users/'"
-        ))["pk"]
-        machine.succeed(
-            f"curl -sf {auth} -X POST -H 'Content-Type: application/json'"
-            f" -d '{{\"password\": \"bob-password-123\"}}' '{api}/core/users/{pk}/set_password/'"
-        )
-        machine.fail("${pkgs.python3}/bin/python3 -I ${signIn} http://127.0.0.1:3000 bob bob-password-123 >&2")
-        out = machine.succeed(f"{gitea_cli} admin user list")
-        assert "bob" not in out, out
+      with subtest("Gitea's login source comes from config"):
+          out = machine.succeed(f"{gitea_cli} admin auth list")
+          assert "Authentik" in out and "OAuth2" in out, out
+          print(machine.succeed("journalctl -u gitea -b --no-pager | grep -F 'login source Authentik'"))
 
-    with subtest("Gitea's own sign-up form stays off"):
-        page = machine.succeed("curl -s http://127.0.0.1:3000/user/sign_up")
-        assert 'name="password"' not in page, "local sign-up form shown"
+      with subtest("password sign-in is off, the provider button is on"):
+          page = machine.succeed("curl -sf http://127.0.0.1:3000/user/login")
+          assert 'name="password"' not in page, "password form still shown"
+          assert "/user/oauth2/Authentik" in page, "no Authentik sign-in link"
 
-    with subtest("the provider switches to the directory ID: same person, same account"):
-        before = gitea_users()
-        alice_uid = json.loads(machine.succeed(f"curl -sf {auth} '{api}/core/users/?username=alice'"))["results"][0]["uid"]
-        machine.succeed("/run/current-system/specialisation/directory-ids/bin/switch-to-configuration test >&2")
-        machine.wait_for_open_port(9000, timeout=600)
-        # Authentik now sends alice's directory ID.
-        machine.wait_until_succeeds(
-            f"curl -sf {auth} '{api}/core/users/?username=alice' | jq -e '.results[0].attributes.upn != null'",
-            timeout=300,
-        )
-        machine.wait_until_succeeds(
-            f"curl -sf {auth} '{api}/providers/oauth2/?name=gitea' | jq -e '.results[0].sub_mode == \"user_upn\"'",
-            timeout=300,
-        )
-        machine.wait_until_succeeds(f"grep -qF '{alice_uid} ' /run/firn-authentik/subject-map", timeout=300)
-        machine.wait_until_succeeds(
-            "journalctl -u firn-accounts-gitea -o cat | grep -qF 'alice: linked to its new ID'", timeout=120
-        )
-        machine.wait_for_open_port(3000)
-        machine.succeed(f"{sign_in} alice alice-password-123 >&2")
-        assert gitea_users() == before, f"{before} -> {gitea_users()}"
-        # The lock-out, comparing directory IDs, never took alice for gone.
-        machine.succeed("systemctl start firn-accounts-gitea.service")
-        machine.fail("journalctl -u firn-accounts-gitea -o cat | grep -F 'alice: not in the group'")
+      sign_in = "${pkgs.python3}/bin/python3 -I ${signIn} http://127.0.0.1:3000"
 
-    with subtest("linking again changes nothing"):
-        linked = lambda: machine.succeed("journalctl -u firn-accounts-gitea -o cat | grep -cF 'linked to its new ID' || true").strip()
-        before = linked()
-        machine.succeed("systemctl start firn-accounts-gitea.service")
-        assert linked() == before, f"{before} -> {linked()}"
+      def gitea_users():
+          return [l.split()[1] for l in machine.succeed(f"{gitea_cli} admin user list").splitlines()[1:] if l.strip()]
 
-    with subtest("a new ID another account already has is left alone and reported"):
-        # Gitea created alice's account under an ID (its login_name); a map line claiming that ID for another account's old
-        # ID must not link it there.
-        db = "/var/lib/gitea/data/gitea.db"
-        sql = f"sudo -u gitea ${pkgs.sqlite}/bin/sqlite3 {db}"
-        alice_id = machine.succeed(f"{sql} \"SELECT login_name FROM user WHERE lower_name = 'alice'\"").strip()
-        machine.succeed(f"{gitea_cli} admin user create --username carol --email carol@example.com --random-password")
-        machine.succeed(
-            f"{sql} \"INSERT INTO external_login_user (external_id, user_id, login_source_id, provider)"
-            " SELECT 'carol-old-id', id, 1, 'openidConnect' FROM user WHERE lower_name = 'carol'\""
-        )
-        machine.succeed(f"cp /run/firn-authentik/subject-map /tmp/map.bak && echo 'carol-old-id {alice_id}' >> /run/firn-authentik/subject-map")
-        machine.wait_until_succeeds(
-            "journalctl -u firn-accounts-gitea -o cat | grep -qF 'carol: its new ID already belongs to alice; left alone'",
-            timeout=60,
-        )
-        stolen = machine.succeed(
-            f"{sql} \"SELECT count(*) FROM external_login_user e JOIN user u ON u.id = e.user_id"
-            f" WHERE u.lower_name = 'carol' AND e.external_id = '{alice_id}'\""
-        ).strip()
-        assert stolen == "0", "alice's ID was linked to carol"
-        machine.succeed("cp /tmp/map.bak /run/firn-authentik/subject-map")
-        machine.succeed(f"{sql} \"DELETE FROM external_login_user WHERE external_id = 'carol-old-id'\"")
+      with subtest("signing in through Authentik makes the account, under the declared ID"):
+          machine.wait_until_succeeds(
+              f"curl -sf {auth} '{api}/core/users/?username=alice' | jq -e '.results | length == 1'",
+              timeout=300,
+          )
+          machine.succeed(f"{sign_in} alice alice-password-123 >&2")
+          assert "alice" in gitea_users(), gitea_users()
+          login = machine.succeed(f"{sql} \"SELECT login_name FROM user WHERE lower_name = 'alice'\"").strip()
+          assert login == "${ids.alice}", login
 
-    with subtest("every name Gitea holds is published, users and orgs"):
-        machine.succeed(f"{gitea_cli} admin user create --username acme --email acme@example.com --random-password")
-        machine.succeed("systemctl start firn-accounts-gitea.service")
-        names = machine.succeed("cat /run/firn-directory/held-names/gitea").split()
-        assert "alice" in names and "carol" in names and "acme" in names, names
-        assert machine.succeed("stat -c '%a %U' /run/firn-directory/held-names/gitea").strip() == "644 root"
-        machine.fail("ls -A /run/firn-directory/held-names | grep -F .tmp")
+      with subtest("someone outside the group gets no Gitea account"):
+          machine.fail(f"{sign_in} bob bob-password-123 >&2")
+          assert "bob" not in gitea_users(), gitea_users()
 
-    def lldap_gql(query, check):
-        login = json.dumps({"username": "admin", "password": "lldap-admin-password-1"})
-        token = json.loads(machine.succeed(
-            f"curl -sf -H 'Content-Type: application/json' -d {shlex.quote(login)}"
-            " http://127.0.0.1:17170/auth/simple/login"
-        ))["token"]
-        return machine.succeed(
-            f"curl -sf -H 'Authorization: Bearer {token}' -H 'Content-Type: application/json'"
-            f" -d {shlex.quote(json.dumps({'query': query}))} http://127.0.0.1:17170/api/graphql | jq -ec '{check}'"
-        )
+      with subtest("Gitea's own sign-up form stays off"):
+          page = machine.succeed("curl -s http://127.0.0.1:3000/user/sign_up")
+          assert 'name="password"' not in page, "local sign-up form shown"
 
-    def api_status(token):
-        return machine.succeed(
-            f"curl -s -o /dev/null -w '%{{http_code}}' -H 'Authorization: token {token}' http://127.0.0.1:3000/api/v1/user"
-        )
+      with subtest("every name Gitea holds is published, users and orgs"):
+          machine.succeed(f"{gitea_cli} admin user create --username acme --email acme@example.com --random-password")
+          machine.succeed("systemctl start firn-app-access-gitea.service")
+          names = machine.succeed("cat /run/firn-held-names/gitea").split()
+          assert "alice" in names and "acme" in names, names
 
-    def prohibited(user):
-        return machine.succeed(
-            f"sudo -u gitea ${pkgs.sqlite}/bin/sqlite3 /var/lib/gitea/data/gitea.db"
-            f" \"SELECT prohibit_login FROM user WHERE lower_name = '{user}'\""
-        ).strip() == "1"
+      def api_status(token):
+          return machine.succeed(
+              f"curl -s -o /dev/null -w '%{{http_code}}' -H 'Authorization: token {token}' http://127.0.0.1:3000/api/v1/user"
+          )
 
-    web = "curl -sk --resolve git.example.com:443:127.0.0.1"
-    token = machine.succeed(f"{gitea_cli} admin user generate-access-token --username alice --scopes all --raw").strip().splitlines()[-1]
+      def prohibited(name):
+          return machine.succeed(f"{sql} \"SELECT prohibit_login FROM user WHERE lower_name = '{name}'\"").strip() == "1"
 
-    with subtest("nginx serves it under its name; nothing shows without signing in"):
-        out = machine.succeed(f"{web} -o /dev/null -w '%{{http_code}} %{{redirect_url}}' https://git.example.com/explore/repos")
-        assert out.startswith("303 ") and "/user/login" in out, out
-        out = machine.succeed("curl -s -o /dev/null -w '%{http_code} %{redirect_url}' --resolve git.example.com:80:127.0.0.1 http://git.example.com/")
-        assert out == "301 https://git.example.com/", out
-        # Gitea itself is on loopback only.
-        machine.fail("ss -Hltn 'sport = :3000' | grep -vF 127.0.0.1:3000")
+      web = "curl -sk --resolve git.example.com:443:127.0.0.1"
+      token = machine.succeed(f"{gitea_cli} admin user generate-access-token --username alice --scopes all --raw").strip().splitlines()[-1]
 
-    with subtest("a push over HTTPS bigger than nginx's default limit, with a token"):
-        machine.succeed(
-            f"{web} -f -H 'Authorization: token {token}' -H 'Content-Type: application/json'"
-            " -d '{\"name\": \"big\"}' https://git.example.com/api/v1/user/repos"
-        )
-        machine.succeed("echo '127.0.0.1 git.example.com' > /tmp/hosts && cat /etc/hosts >> /tmp/hosts && mount --bind /tmp/hosts /etc/hosts")
-        machine.succeed(
-            "git init -q -b main /tmp/big && cd /tmp/big && head -c 20M /dev/urandom > blob && git add blob"
-            " && git -c user.name=a -c user.email=a@example.com commit -qm big"
-            f" && git -c http.sslVerify=false push -q https://alice:{token}@git.example.com/alice/big.git main >&2"
-        )
+      with subtest("nginx serves it under its name; nothing shows without signing in"):
+          out = machine.succeed(f"{web} -o /dev/null -w '%{{http_code}} %{{redirect_url}}' https://git.example.com/explore/repos")
+          assert out.startswith("303 ") and "/user/login" in out, out
+          out = machine.succeed("curl -s -o /dev/null -w '%{http_code} %{redirect_url}' --resolve git.example.com:80:127.0.0.1 http://git.example.com/")
+          assert out == "301 https://git.example.com/", out
+          # Gitea itself is on loopback only.
+          machine.fail("ss -Hltn 'sport = :3000' | grep -vF 127.0.0.1:3000")
 
-    with subtest("password basic auth is off"):
-        # With the right password: a local account's, and a directory user's.
-        machine.succeed(f"{gitea_cli} admin user create --username local --email local@example.com --password local-password-123 --must-change-password=false")
-        for login in ["local:local-password-123", "alice:alice-password-123"]:
-            code = machine.succeed(f"curl -s -o /dev/null -w '%{{http_code}}' -u {login} http://127.0.0.1:3000/api/v1/user")
-            assert code in ["401", "403"], f"{login}: {code}"
-            # The same answer from git over HTTP.
-            machine.fail(f"git ls-remote http://{login}@127.0.0.1:3000/alice/big.git >&2")
+      with subtest("a push over HTTPS bigger than nginx's default limit, with a token"):
+          machine.succeed(
+              f"{web} -f -H 'Authorization: token {token}' -H 'Content-Type: application/json'"
+              " -d '{\"name\": \"big\"}' https://git.example.com/api/v1/user/repos"
+          )
+          machine.succeed("echo '127.0.0.1 git.example.com' > /tmp/hosts && cat /etc/hosts >> /tmp/hosts && mount --bind /tmp/hosts /etc/hosts")
+          machine.succeed(
+              "git init -q -b main /tmp/big && cd /tmp/big && head -c 20M /dev/urandom > blob && git add blob"
+              " && git -c user.name=a -c user.email=a@example.com commit -qm big"
+              f" && git -c http.sslVerify=false push -q https://alice:{token}@git.example.com/alice/big.git main >&2"
+          )
 
-    with subtest("git over sshd; the Gitea user gets no terminal, forwarding or password"):
-        machine.succeed("ssh-keygen -q -t ed25519 -N \"\" -f /root/.ssh/id_ed25519")
-        key = json.dumps({"title": "k", "key": machine.succeed("cat /root/.ssh/id_ed25519.pub").strip()})
-        machine.succeed(
-            f"curl -sf -H 'Authorization: token {token}' -H 'Content-Type: application/json'"
-            f" -d {shlex.quote(key)} http://127.0.0.1:3000/api/v1/user/keys"
-        )
-        machine.succeed(
-            "GIT_SSH_COMMAND='ssh -o StrictHostKeyChecking=no' git clone -q ssh://gitea@127.0.0.1/alice/big.git /tmp/clone >&2"
-            " && cmp /tmp/big/blob /tmp/clone/blob"
-        )
-        conf = machine.succeed("sshd -T -f /etc/ssh/sshd_config -C user=gitea,host=x,addr=127.0.0.1").lower()
-        for line in ["passwordauthentication no", "allowtcpforwarding no", "permittty no"]:
-            assert line in conf, conf
-        conf = machine.succeed("sshd -T -f /etc/ssh/sshd_config -C user=root,host=x,addr=127.0.0.1").lower()
-        assert "permittty yes" in conf and "allowtcpforwarding yes" in conf, conf
+      with subtest("password basic auth is off"):
+          # With the right password: a local account's, and a person's.
+          machine.succeed(f"{gitea_cli} admin user create --username local --email local@example.com --password local-password-123 --must-change-password=false")
+          for login in ["local:local-password-123", "alice:alice-password-123"]:
+              code = machine.succeed(f"curl -s -o /dev/null -w '%{{http_code}}' -u {login} http://127.0.0.1:3000/api/v1/user")
+              assert code in ["401", "403"], f"{login}: {code}"
+              # The same answer from git over HTTP.
+              machine.fail(f"git ls-remote http://{login}@127.0.0.1:3000/alice/big.git >&2")
 
-    with subtest("leaving the group blocks sign-in, tokens included; coming back lifts it"):
-        assert api_status(token) == "200"
-        group_id = lldap_gql('{ groups { id displayName } }', '[.data.groups[] | select(.displayName == "git-users") | .id][0]').strip()
-        lldap_gql(f'mutation {{ removeUserFromGroup(userId: "alice", groupId: {group_id}) {{ ok }} }}', ".data.removeUserFromGroup.ok")
-        machine.succeed("systemctl start firn-directory-groups.service")
-        machine.wait_until_succeeds(
-            "journalctl -u firn-accounts-gitea -o cat | grep -qF 'alice: not in the group; sign-in blocked'", timeout=60
-        )
-        assert prohibited("alice")
-        assert api_status(token) != "200", "the token still works"
-        machine.fail(f"{sign_in} alice alice-password-123 >&2")
-        # Accounts that don't sign in through the provider are never touched.
-        assert not prohibited("acme")
+      with subtest("git over sshd; the Gitea user gets no terminal, forwarding or password"):
+          machine.succeed("ssh-keygen -q -t ed25519 -N \"\" -f /root/.ssh/id_ed25519")
+          key = json.dumps({"title": "k", "key": machine.succeed("cat /root/.ssh/id_ed25519.pub").strip()})
+          machine.succeed(
+              f"curl -sf -H 'Authorization: token {token}' -H 'Content-Type: application/json'"
+              f" -d {shlex.quote(key)} http://127.0.0.1:3000/api/v1/user/keys"
+          )
+          machine.succeed(
+              "GIT_SSH_COMMAND='ssh -o StrictHostKeyChecking=no' git clone -q ssh://gitea@127.0.0.1/alice/big.git /tmp/clone >&2"
+              " && cmp /tmp/big/blob /tmp/clone/blob"
+          )
+          conf = machine.succeed("sshd -T -f /etc/ssh/sshd_config -C user=gitea,host=x,addr=127.0.0.1").lower()
+          for line in ["passwordauthentication no", "allowtcpforwarding no", "permittty no"]:
+              assert line in conf, conf
+          conf = machine.succeed("sshd -T -f /etc/ssh/sshd_config -C user=root,host=x,addr=127.0.0.1").lower()
+          assert "permittty yes" in conf and "allowtcpforwarding yes" in conf, conf
 
-        lldap_gql(f'mutation {{ addUserToGroup(userId: "alice", groupId: {group_id}) {{ ok }} }}', ".data.addUserToGroup.ok")
-        machine.succeed("systemctl start firn-directory-groups.service")
-        machine.wait_until_succeeds(
-            "journalctl -u firn-accounts-gitea -o cat | grep -qF 'alice: back in the group; sign-in allowed again'", timeout=60
-        )
-        assert not prohibited("alice")
-        assert api_status(token) == "200"
-        machine.succeed(f"{sign_in} alice alice-password-123 >&2")
+      with subtest("leaving the group blocks sign-in, tokens included; coming back lifts it"):
+          assert api_status(token) == "200"
+          users_group = group("stratus_git_users")["pk"]
+          post(f"/core/groups/{users_group}/remove_user/", {"pk": user("alice")["pk"]})
+          machine.succeed("systemctl start firn-member-lists.service")
+          machine.wait_until_succeeds(
+              "journalctl -u firn-app-access-gitea -o cat | grep -qF 'alice: no longer allowed; sign-in blocked'", timeout=120
+          )
+          assert prohibited("alice")
+          assert api_status(token) != "200", "the token still works"
+          machine.fail(f"{sign_in} alice alice-password-123 >&2")
+          # Accounts that don't sign in through the provider are never touched.
+          assert not prohibited("acme")
 
-    with subtest("a block set by hand is not lifted"):
-        machine.succeed(
-            "sudo -u gitea ${pkgs.sqlite}/bin/sqlite3 /var/lib/gitea/data/gitea.db"
-            " \"UPDATE user SET prohibit_login = 1 WHERE lower_name = 'alice'\""
-        )
-        machine.succeed("systemctl start firn-accounts-gitea.service")
-        assert prohibited("alice"), "lockout lifted an admin's block"
+          post(f"/core/groups/{users_group}/add_user/", {"pk": user("alice")["pk"]})
+          machine.succeed("systemctl start firn-member-lists.service")
+          machine.wait_until_succeeds(
+              "journalctl -u firn-app-access-gitea -o cat | grep -qF 'alice: allowed again; sign-in allowed'", timeout=120
+          )
+          assert not prohibited("alice")
+          assert api_status(token) == "200"
+          machine.succeed(f"{sign_in} alice alice-password-123 >&2")
 
-    with subtest("no secret appears on a command line"):
-        machine.fail("ps -eo args | grep -F -e gitea-client-secret | grep -v grep")
-  '';
+      with subtest("a block set by hand is not lifted"):
+          machine.succeed(f"{sql} \"UPDATE user SET prohibit_login = 1 WHERE lower_name = 'alice'\"")
+          machine.succeed("systemctl start firn-app-access-gitea.service")
+          assert prohibited("alice"), "app access lifted an admin's block"
+
+      with subtest("no secret appears on a command line"):
+          machine.fail(f"ps -eo args | grep -F -e {shlex.quote(secret)} | grep -v grep")
+    '';
 }

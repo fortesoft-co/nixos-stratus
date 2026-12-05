@@ -14,13 +14,7 @@ let
   firn = config.services.firn;
   inherit (import ../../lib/defaults.nix { inherit lib; }) stratusDefault;
 
-  # Accounts and groups stratus ships: names start with stratus_, numbers
-  # come from 29500-29999 (firn's are 29000-29499).
-  shipped.users.stratus_monitor = {
-    id = "470442a4-ca1d-4222-8acf-ab3e79dd2748";
-    uidNumber = 29500;
-    groups = [ ];
-  };
+  shipped = import ../../lib/shipped.nix;
 
   public = cfg.publicApps != [ ];
   authName = "auth.${cfg.domain}";
