@@ -19,7 +19,10 @@
       # same module twice (two apps, or an app and default) harmless.
       foundation = {
         key = "nixos-stratus/foundation";
-        imports = [ nixos-firn.nixosModules.default ];
+        imports = [
+          nixos-firn.nixosModules.default
+          ./modules/foundation
+        ];
       };
       app = name: path: {
         key = "nixos-stratus/${name}";
@@ -31,6 +34,7 @@
     in
     {
       nixosModules = {
+        inherit foundation;
         gitea = app "gitea" ./modules/gitea;
         default = {
           key = "nixos-stratus/default";
@@ -44,6 +48,7 @@
         in
         {
           docs = import ./tests/docs.nix { inherit pkgs self; };
+          foundation = import ./tests/foundation.nix { inherit pkgs self; };
           gitea = import ./tests/gitea.nix { inherit pkgs self; };
         };
     };

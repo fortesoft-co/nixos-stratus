@@ -1,5 +1,5 @@
 # The docs keep up with the modules: every option appears, in backticks, in
-# its module's page (docs/<app>.md), and
+# its module's page (docs/<app>.md, or docs/foundation.md for the rest), and
 # every relative link and #anchor in README.md and docs/ resolves.
 # Evaluation only, no VM.
 {
@@ -16,6 +16,7 @@ let
       modules = [
         self.nixosModules.default
         self.nixosModules.gitea
+        self.nixosModules.foundation
       ];
     }).options.services.stratus;
 
@@ -26,16 +27,26 @@ let
   # leaves.
   leaves = lib.filter (n: !lib.any (m: lib.hasPrefix "${n}." m) names) names;
 
-  # services.stratus.<app>.<rest> → the page, and how it names the option.
+  apps = lib.attrNames (removeAttrs self.nixosModules [ "default" "foundation" ]);
+
+  # services.stratus.<app>.<rest> → the app's page, and how it names the
+  # option; services.stratus.<rest> → the foundation's.
   entry =
     name:
     let
       parts = lib.splitString "." name;
+      app = lib.elemAt parts 2;
     in
-    {
-      page = "${lib.elemAt parts 2}.md";
-      written = lib.concatStringsSep "." (lib.drop 3 parts);
-    };
+    if lib.elem app apps then
+      {
+        page = "${app}.md";
+        written = lib.concatStringsSep "." (lib.drop 3 parts);
+      }
+    else
+      {
+        page = "foundation.md";
+        written = lib.concatStringsSep "." (lib.drop 2 parts);
+      };
 
   expected = pkgs.writeText "stratus-options.json" (builtins.toJSON (map entry leaves));
 in

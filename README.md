@@ -32,10 +32,11 @@ The apps need something underneath them to answer for names, certificates,
 users and sign-in. That's
 [nixos-firn](https://github.com/fortesoft-co/nixos-firn), a web gateway. It
 comes with stratus, at the revision the apps were tested against, so there's
-nothing to import or keep in step. You set it up once per host, under
-`services.firn`: its
-[README](https://github.com/fortesoft-co/nixos-firn#readme) shows how. Each app
-you turn on here then registers itself with it.
+nothing to import or keep in step. [`services.stratus`](docs/foundation.md)
+turns it on once per host, with stratus's defaults: `<app>.<domain>` names
+answered on your LAN, certificates through your DNS host, and Authentik with
+MFA at `auth.<domain>`. Everything under `services.firn` is still yours to
+set, and wins. Each app you turn on then registers itself with it.
 
 Already importing nixos-firn on the host? Remove that import and its flake
 input: two different revisions of it can't be loaded together.
@@ -54,11 +55,29 @@ input: two different revisions of it can't be loaded together.
       modules = [
         # Every app, all off; or pick one, e.g. nixosModules.gitea.
         nixos-stratus.nixosModules.default
-        ./foundation.nix # services.firn: see The foundation
+        ./foundation.nix
         ./apps.nix
       ];
     };
   };
+}
+```
+
+```nix
+# foundation.nix: once per host
+{
+  security.acme = {
+    acceptTerms = true;
+    defaults.email = "admin@example.com";
+  };
+  services.stratus = {
+    enable = true;
+    domain = "example.com";
+    address = "192.168.1.10";
+    secrets.generate = true;
+  };
+  services.firn.tunnelConfig.cloudflare.dnsTokenFile = "/run/secrets/cloudflare-dns";
+  services.firn.authentik.users.firn_admin.passwordFile = "/run/secrets/firn-admin";
 }
 ```
 
@@ -78,7 +97,8 @@ input: two different revisions of it can't be loaded together.
 ## Secrets
 
 Every secret option takes a runtime path, and a Nix store path is refused. The
-secret reaches only the unit that needs it, never a command line.
+secret reaches only the unit that needs it, never a command line. The ones
+nobody types can be [made on the host](docs/foundation.md#secrets) instead.
 
 ## Tests
 
@@ -89,6 +109,7 @@ nix flake check
 | Check | What it proves |
 |---|---|
 | `gitea` | Served under its name, with nothing shown before sign-in; large pushes over HTTPS with a token; git over sshd, with the Gitea user held to its keys and other users unaffected; the Authentik client and Gitea's login source come from config; a full sign-in creates the account; someone outside the group gets none; a changed provider ID still lands on the same account; leaving the group blocks sign-in and tokens, and coming back lifts it, while an admin's block stays; every name Gitea holds is published; the client secret is on no command line |
+| `foundation` | firn on, with stratus's defaults, each overridable; Authentik at `auth.<domain>`, public once an app is; certificates need a DNS host's token, any of lego's; a public app needs a tunnel; the secrets nobody types made once, root-only, never replaced, and a path of yours wins; `stratus_monitor` shipped with fixed values; names starting with `stratus` refused |
 | `docs` | Every option is in its app's page; every link resolves (no VM) |
 
 The VM tests need KVM.
