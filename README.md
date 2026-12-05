@@ -110,7 +110,7 @@ nix flake check
 |---|---|
 | `gitea` | Served under its name, with nothing shown before sign-in; large pushes over HTTPS with a token; git over sshd, with the Gitea user held to its keys and other users unaffected; the Authentik client and Gitea's login source come from config; a full sign-in creates the account; someone outside the group gets none; a changed provider ID still lands on the same account; leaving the group blocks sign-in and tokens, and coming back lifts it, while an admin's block stays; every name Gitea holds is published; the client secret is on no command line |
 | `foundation` | firn on, with stratus's defaults, each overridable; Authentik at `auth.<domain>`, public once an app is; certificates need a DNS host's token, any of lego's; a public app needs a tunnel; the secrets nobody types made once, root-only, never replaced, and a path of yours wins; `stratus_monitor` shipped with fixed values; names starting with `stratus` refused |
-| `docs` | Every option is in its app's page; every link resolves (no VM) |
+| `docs` | Every option is in its page; every link resolves; the [options reference](docs/reference) matches the modules, rewritten with `nix run .#update-reference` (no VM) |
 
 The VM tests need KVM.
 

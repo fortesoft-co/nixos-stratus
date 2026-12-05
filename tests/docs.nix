@@ -27,7 +27,12 @@ let
   # leaves.
   leaves = lib.filter (n: !lib.any (m: lib.hasPrefix "${n}." m) names) names;
 
-  apps = lib.attrNames (removeAttrs self.nixosModules [ "default" "foundation" ]);
+  apps = lib.attrNames (
+    removeAttrs self.nixosModules [
+      "default"
+      "foundation"
+    ]
+  );
 
   # services.stratus.<app>.<rest> → the app's page, and how it names the
   # option; services.stratus.<rest> → the foundation's.
@@ -59,10 +64,20 @@ pkgs.runCommand "stratus-docs"
         ../README.md
         ../LICENSE
         ../docs
+        # Link targets for the reference.
+        ../modules
+        ../lib
       ];
     };
   }
   ''
     python3 -I ${./docs.py} "$docs" ${expected}
+    if ! diff -r ${
+      self.packages.${pkgs.stdenv.hostPlatform.system}.reference
+    } "$docs/docs/reference" > reference.diff; then
+      head -40 reference.diff
+      echo "docs/reference is out of date: run nix run .#update-reference"
+      exit 1
+    fi
     touch $out
   ''

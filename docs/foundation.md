@@ -96,8 +96,8 @@ delete the file to have a new one made. A path you set yourself (say
 `services.firn.authentik.secrets.AUTHENTIK_SECRET_KEY`) always wins, and
 nothing is made for it.
 
-Back `secrets.dir` up with the rest of the host's state. A new secret key signs
-everyone out; a new client secret just needs the app restarted.
+Back `secrets.dir` up with the rest of the host's state: a new secret key signs
+everyone out.
 
 Passwords people type, and API tokens for services outside the host, always
 come from you.
@@ -147,6 +147,9 @@ What stratus turns on:
 | `…authentik.mfa.enforce` | on |
 
 ## Options
+
+Every option, with its type and default, and the units the foundation makes:
+[the reference](reference/foundation.md).
 
 | Option | Default | |
 |---|---|---|

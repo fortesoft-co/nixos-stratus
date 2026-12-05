@@ -27,41 +27,10 @@ let
   hasTunnel = options.services ? cloudflared && config.services.cloudflared.enable;
 in
 {
-  imports = [ ./secrets.nix ];
-
-  options.services.stratus = {
-    enable = mkEnableOption ''
-      the stratus foundation: firn's DNS, web and Authentik with MFA, under one
-      domain. No apps: each is turned on by itself'';
-
-    domain = mkOption {
-      type = types.str;
-      example = "example.com";
-      description = ''
-        Your domain. Apps are named `<app>.<domain>`, and Authentik
-        `auth.<domain>`, on the LAN and, for public apps, from the internet.
-      '';
-    };
-
-    address = mkOption {
-      type = types.str;
-      example = "192.168.1.10";
-      description = ''
-        This host's LAN IPv4 address: what every name here resolves to on the
-        LAN.
-      '';
-    };
-
-    publicApps = mkOption {
-      type = types.listOf types.str;
-      default = [ ];
-      internal = true;
-      description = ''
-        Apps reachable from the internet, each added by its own module. Any
-        makes Authentik's login public too, and needs a tunnel.
-      '';
-    };
-  };
+  imports = [
+    ./options.nix
+    ./secrets.nix
+  ];
 
   config = mkIf cfg.enable (mkMerge [
     {
