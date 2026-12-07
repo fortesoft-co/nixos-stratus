@@ -26,11 +26,12 @@ Authentik share is made on the host. Otherwise, set `sso.clientSecretFile`
 Gitea's own settings stay on `services.gitea`:
 
 ```nix
-services.gitea = {
-  stateDir = "/srv/gitea";
-  lfs.enable = true;
-};
+services.gitea.lfs.enable = true;
 ```
+
+Its folder is `gitea/` in the foundation's
+[`stateDir`](foundation.md#where-state-is-kept) when that's set, else
+`/var/lib/gitea`; `services.gitea.stateDir` wins over both.
 
 ## Who gets in
 

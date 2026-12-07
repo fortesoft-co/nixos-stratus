@@ -93,9 +93,21 @@ assert
   mine.services.firn.authentik.secrets.AUTHENTIK_SECRET_KEY == "/run/mine"
   && !(mine.systemd.services ? stratus-secrets);
 assert envFile.services.firn.authentik.secrets == { } && failing envFile == [ ];
+# One folder for everything, when asked for; else the usual /var/lib places.
+assert plain.services.firn.stateDir == null && ak.stateDir == "/var/lib/authentik";
 assert
-  (evalWith { services.firn.stateDir = "/srv/firn"; }).services.stratus.secrets.dir
-  == "/srv/firn/stratus/secrets";
+  let
+    c = evalWith { services.stratus.stateDir = "/srv/stratus"; };
+  in
+  c.services.firn.stateDir == "/srv/stratus"
+  && c.services.firn.authentik.stateDir == "/srv/stratus/authentik"
+  && c.services.stratus.secrets.dir == "/srv/stratus/secrets"
+  && c.services.firn.authentik.secrets.AUTHENTIK_SECRET_KEY == "/srv/stratus/secrets/authentik-secret-key";
+assert
+  (evalWith {
+    services.stratus.stateDir = "/srv/stratus";
+    services.firn.stateDir = "/srv/firn";
+  }).services.firn.authentik.stateDir == "/srv/firn/authentik";
 # What stratus ships, and the names only it may use.
 assert plain.services.firn.authentik.reservedPrefixes == [ "firn" "stratus" ];
 assert ak.users.stratus_monitor.uidNumber == 29500 && ak.users.stratus_monitor.builtIn;

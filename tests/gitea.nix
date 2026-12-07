@@ -8,6 +8,10 @@
 # someone outside the group gets none. Blocking and held names run through
 # services.firn.appAccess with this module's adapter.
 #
+# The machine keeps everything in one folder (services.stratus.stateDir), as
+# the foundation's test doesn't: Authentik relocated, Gitea and the secrets
+# under it.
+#
 # Sign-in runs over plain HTTP on loopback: there is no ACME here, and Gitea
 # wouldn't trust the placeholder certificates.
 {
@@ -154,6 +158,19 @@ assert ak.groups.stratus_git_admins.gidNumber == 29502;
 assert ak.oidcClients.gitea.groups == [ "stratus_git_users" ];
 assert ak.joining.offeredGroups == [ "stratus_git_users" ];
 assert plain.services.firn.appAccess.gitea.groups == [ "stratus_git_users" ];
+# Its folder: gitea/ in the foundation's stateDir, else nixpkgs' own; yours wins.
+assert plain.services.gitea.stateDir == "/var/lib/gitea";
+assert
+  let
+    c = evalWith { services.stratus.stateDir = "/srv/stratus"; };
+  in
+  c.services.gitea.stateDir == "/srv/stratus/gitea"
+  && c.systemd.services.gitea.unitConfig.RequiresMountsFor == [ "/srv/stratus/gitea" ];
+assert
+  (evalWith {
+    services.stratus.stateDir = "/srv/stratus";
+    services.gitea.stateDir = "/srv/gitea";
+  }).services.gitea.stateDir == "/srv/gitea";
 # Its client secret is made on the host, unless it's yours.
 assert g.sso.clientSecretFile == "/var/lib/stratus/secrets/gitea-oidc";
 assert ak.oidcClients.gitea.clientSecretFile == g.sso.clientSecretFile;
@@ -282,6 +299,20 @@ pkgs.testers.runNixOSTest {
       # Lands after the module's Match block; must stay global.
       services.openssh.extraConfig = lib.mkOrder 2000 "AllowTcpForwarding yes";
 
+      services.stratus.stateDir = "/srv/stratus";
+      # Test VMs replace fileSystems with their own disks; hand them firn's
+      # bind mounts back (the helper firn builds them with).
+      virtualisation.fileSystems =
+        let
+          state = import "${self.inputs.nixos-firn}/lib/state.nix" { inherit lib pkgs; };
+          mount = name: (state.relocate {
+            inherit name;
+            source = "/srv/stratus/${lib.removePrefix "firn-" name}";
+            target = "/var/lib/${name}";
+          }).fileSystems;
+        in
+        mount "authentik" // mount "firn-app-access";
+
       services.stratus.gitea = {
         public = true;
         # The first boot builds Authentik's DB; give discovery the max.
@@ -307,10 +338,11 @@ pkgs.testers.runNixOSTest {
 
       api = "http://127.0.0.1:9000/api/v3"
       auth = "-H 'Authorization: Bearer test-api-token-0123456789'"
-      gitea_cli = "sudo -u gitea gitea --work-path /var/lib/gitea --config /var/lib/gitea/custom/conf/app.ini"
+      state = "/srv/stratus"
+      gitea_cli = f"sudo -u gitea gitea --work-path {state}/gitea --config {state}/gitea/custom/conf/app.ini"
       # Gitea writes the same file: wait for its locks.
-      sql = "sudo -u gitea ${pkgs.sqlite}/bin/sqlite3 -cmd '.timeout 5000' /var/lib/gitea/data/gitea.db"
-      secret_file = "/var/lib/stratus/secrets/gitea-oidc"
+      sql = "sudo -u gitea ${pkgs.sqlite}/bin/sqlite3 -cmd '.timeout 5000' /srv/stratus/gitea/data/gitea.db"
+      secret_file = f"{state}/secrets/gitea-oidc"
 
       def get(path):
           return json.loads(machine.succeed(f"curl -sf {auth} '{api}{path}'"))
@@ -331,6 +363,15 @@ pkgs.testers.runNixOSTest {
       machine.wait_for_unit("authentik.service")
       machine.wait_for_open_port(9000, timeout=600)
       machine.wait_for_unit("authentik-provider-secret-setup.service", timeout=600)
+
+      with subtest("everything is kept in stratus's one folder"):
+          machine.wait_for_unit("gitea.service", timeout=600)
+          listed = machine.succeed(f"ls {state}").split()
+          assert listed == ["app-access", "authentik", "gitea", "secrets"], listed
+          assert machine.succeed(f"stat -c '%a %U' {state}/secrets").strip() == "700 root"
+          assert machine.succeed(f"stat -c '%U' {state}/gitea/data/gitea.db").strip() == "gitea"
+          # Authentik's files reach it at its usual path, bind-mounted.
+          machine.succeed(f"findmnt -n -o SOURCE /var/lib/authentik | grep -q '{state}/authentik'")
 
       with subtest("Authentik has the client, with the secret made on the host"):
           secret = machine.succeed(f"cat {secret_file}")

@@ -6,7 +6,7 @@ Every option under `services.stratus`, grouped by the file that declares it, wit
 
 | File | Options | Units and commands |
 |---|---|---|
-| [options](#options) | 5 | 0 |
+| [options](#options) | 6 | 0 |
 | [secrets](#secrets) | 0 | 1 |
 
 ## options
@@ -45,7 +45,7 @@ with the rest of the host's state: a new secret key signs everyone
 out.
 
 - Type: string
-- Default: `if services.firn.stateDir != null then "${services.firn.stateDir}/stratus/secrets" else "/var/lib/stratus/secrets"`
+- Default: `if stateDir != null then "${stateDir}/secrets" else "/var/lib/stratus/secrets"`
 
 ### `secrets.generate`
 
@@ -55,6 +55,19 @@ and its outposts' tokens. Made once, in `dir`, and never replaced.
 
 - Type: null or boolean
 - Default: `null`
+
+### `stateDir`
+
+One folder for everything stratus keeps, on a disk of your choosing:
+firn's state (authentik/, app-access/), the generated secrets
+(secrets/), and each app's folder (gitea/, …). A reinstalled host
+with the same config and this path finds everything again. The
+parent must be mounted by the host. null = each in its usual place
+under /var/lib.
+
+- Type: null or string
+- Default: `null`
+- Example: `"/srv/stratus"`
 
 ## secrets
 

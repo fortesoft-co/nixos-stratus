@@ -30,6 +30,20 @@ with lib;
       '';
     };
 
+    stateDir = mkOption {
+      type = types.nullOr types.str;
+      default = null;
+      example = "/srv/stratus";
+      description = ''
+        One folder for everything stratus keeps, on a disk of your choosing:
+        firn's state (authentik/, app-access/), the generated secrets
+        (secrets/), and each app's folder (gitea/, …). A reinstalled host
+        with the same config and this path finds everything again. The
+        parent must be mounted by the host. null = each in its usual place
+        under /var/lib.
+      '';
+    };
+
     publicApps = mkOption {
       type = types.listOf types.str;
       default = [ ];
@@ -54,11 +68,11 @@ with lib;
       dir = mkOption {
         type = types.str;
         default =
-          if config.services.firn.stateDir != null then
-            "${config.services.firn.stateDir}/stratus/secrets"
+          if config.services.stratus.stateDir != null then
+            "${config.services.stratus.stateDir}/secrets"
           else
             "/var/lib/stratus/secrets";
-        defaultText = literalExpression ''if services.firn.stateDir != null then "''${services.firn.stateDir}/stratus/secrets" else "/var/lib/stratus/secrets"'';
+        defaultText = literalExpression ''if stateDir != null then "''${stateDir}/secrets" else "/var/lib/stratus/secrets"'';
         description = ''
           Where generated secrets are kept, readable by root only. Back it up
           with the rest of the host's state: a new secret key signs everyone

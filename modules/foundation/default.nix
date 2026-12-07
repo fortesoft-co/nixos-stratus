@@ -28,6 +28,8 @@ in
 
   config = mkIf cfg.enable (mkMerge [
     {
+      services.firn.stateDir = stratusDefault cfg.stateDir;
+
       services.firn.dns = {
         enable = stratusDefault true;
         domain = stratusDefault cfg.domain;

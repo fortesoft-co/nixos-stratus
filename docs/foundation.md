@@ -102,6 +102,27 @@ everyone out.
 Passwords people type, and API tokens for services outside the host, always
 come from you.
 
+## Where state is kept
+
+Set `stateDir` and everything stratus keeps is in that one folder, on the disk
+you choose:
+
+```nix
+services.stratus.stateDir = "/srv/stratus";
+```
+
+```
+/srv/stratus/
+  authentik/    Authentik's files (its database is in PostgreSQL)
+  app-access/   who each app has blocked
+  secrets/      the generated secrets
+  gitea/        each app's own folder
+```
+
+A reinstalled host with the same config and this path finds everything again.
+The disk must be mounted by the host; the services wait for it. Without
+`stateDir`, each is in its usual place under `/var/lib`.
+
 ## Signing in as admin
 
 - **`firn_admin`** is the admin to sign in as, every day. Give it a password
@@ -140,6 +161,7 @@ What stratus turns on:
 
 | Setting | Value |
 |---|---|
+| `services.firn.stateDir` | `stateDir` |
 | `services.firn.dns` | on, for `domain`, answering with `address` |
 | `services.firn.web` | on |
 | `services.firn.authentik` | on, at `auth.<domain>` with a certificate |
@@ -157,4 +179,5 @@ Every option, with its type and default, and the units the foundation makes:
 | `domain` | required | Your domain: `<app>.<domain>`, `auth.<domain>`. |
 | `address` | required | This host's LAN IPv4 address, for every name here. |
 | `secrets.generate` | required | Make the secrets nobody types on the host. |
-| `secrets.dir` | `<firn stateDir>/stratus/secrets`, else `/var/lib/stratus/secrets` | Where they're kept. |
+| `stateDir` | `null` | One folder for everything stratus keeps. |
+| `secrets.dir` | `<stateDir>/secrets`, else `/var/lib/stratus/secrets` | Where they're kept. |

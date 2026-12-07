@@ -2,7 +2,8 @@
 # LAN-only), sign-in through Authentik, accounts that follow who may use
 # it, and git over the system sshd. Everything about Gitea itself stays on
 # services.gitea (package, stateDir, lfs, database, …): what is set there
-# wins over the defaults here.
+# wins over the defaults here. With services.stratus.stateDir, Gitea's
+# folder is gitea/ in it.
 {
   config,
   lib,
@@ -10,6 +11,7 @@
 }:
 with lib;
 let
+  inherit (import ../../lib/defaults.nix { inherit lib; }) stratusDefault;
   cfg = config.services.stratus.gitea;
   gitea = config.services.gitea;
   stratus = config.services.stratus;
@@ -30,6 +32,7 @@ in
 
     services.gitea = {
       enable = true;
+      stateDir = mkIf (stratus.stateDir != null) (stratusDefault "${stratus.stateDir}/gitea");
       settings = {
         server = {
           ROOT_URL = mkDefault "https://${cfg.domain}/";
@@ -55,6 +58,11 @@ in
         };
       };
     };
+
+    # Gitea's start waits for the disk stratus.stateDir is on.
+    systemd.services.gitea.unitConfig.RequiresMountsFor = mkIf (stratus.stateDir != null) [
+      gitea.stateDir
+    ];
 
     services.stratus.publicApps = mkIf cfg.public [ "gitea" ];
 
