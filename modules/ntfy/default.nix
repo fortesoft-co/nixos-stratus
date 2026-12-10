@@ -34,7 +34,9 @@ let
         name: u: optionals (!u.admin) (mapAttrsToList (topic: p: "${name}:${topic}:${p}") u.access)
       ) active
     )
-    ++ optional alertsOn "${alertsUser}:${cfg.topics.alerts}:write-only";
+    ++ optionals alertsOn (
+      map (t: "${alertsUser}:${t}:write-only") (unique ([ cfg.topics.alerts ] ++ cfg.alerts.extraTopics))
+    );
 
   provisionConfig = pkgs.writeText "stratus-ntfy-accounts.json" (
     builtins.toJSON {
@@ -81,7 +83,10 @@ let
   );
 in
 {
-  imports = [ ./options.nix ];
+  imports = [
+    ./options.nix
+    ./monitoring.nix
+  ];
 
   config = mkIf cfg.enable (mkMerge [
     {
@@ -129,6 +134,8 @@ in
 
       # Shipped, dormant until it has a password or a token.
       services.stratus.ntfy.users.stratus_monitor = { };
+
+      services.stratus.ntfy.alerts.writeBridgeAuth = provision "bridge-auth";
 
       services.ntfy-sh = {
         enable = true;

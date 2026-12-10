@@ -45,6 +45,12 @@ in
       description = "Loopback port ntfy listens on.";
     };
 
+    metricsPort = mkOption {
+      type = types.port;
+      default = 2587;
+      description = "Loopback port ntfy serves its metrics on, with monitoring on.";
+    };
+
     topics.alerts = mkOption {
       type = types.strMatching "[-_A-Za-z0-9]{1,64}";
       default = "alerts";
@@ -76,6 +82,23 @@ in
           `services.stratus.secrets.generate`; otherwise required, as an ntfy
           token: `tk_` and 29 letters, digits, `-` or `_` (`ntfy token
           generate` makes one).
+        '';
+      };
+
+      extraTopics = mkOption {
+        type = types.listOf types.str;
+        default = [ ];
+        internal = true;
+        description = "More topics `stratus_alerts` may publish to, added by the modules that send there.";
+      };
+
+      writeBridgeAuth = mkOption {
+        type = types.str;
+        readOnly = true;
+        internal = true;
+        description = ''
+          Command that writes `stratus_alerts`'s token, as an alertmanager-ntfy
+          config file, to the path given after it. Run as root.
         '';
       };
     };

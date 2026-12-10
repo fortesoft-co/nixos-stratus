@@ -20,6 +20,7 @@ in
   imports = [
     ./options.nix
     ./sso.nix
+    ./monitoring.nix
   ];
 
   config = mkIf cfg.enable {

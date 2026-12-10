@@ -116,7 +116,7 @@ services.stratus.stateDir = "/srv/stratus";
   authentik/    Authentik's files (its database is in PostgreSQL)
   app-access/   who each app has blocked
   secrets/      the generated secrets
-  gitea/        each app's own folder
+  gitea/        each app's own folder (ntfy/, prometheus/, grafana/, …)
 ```
 
 A reinstalled host with the same config and this path finds everything again.
@@ -137,10 +137,13 @@ The disk must be mounted by the host; the services wait for it. Without
 
 | Name | Number | |
 |---|---|---|
-| `stratus_monitor` | 29500 | For the monitoring to come. No password, so nobody signs in as it. [ntfy](ntfy.md#what-stratus-ships) has one of its own. |
+| `stratus_monitor` | 29500 | Reads: in `stratus_monitoring_users` with [monitoring](monitoring.md#who-gets-in) on. No password, so nobody signs in as it until you give it one. [ntfy](ntfy.md#what-stratus-ships) has one of its own. |
+| `stratus_git_users`, `stratus_git_admins` | 29501, 29502 | [Gitea](gitea.md#who-gets-in)'s groups. |
+| `stratus_monitoring_users`, `stratus_monitoring_admins` | 29503, 29504 | [Monitoring](monitoring.md#who-gets-in)'s groups. |
 
-Its name, ID, number and groups are fixed, and the build stops if they're
-changed. Its password, email and display name are yours to set.
+Their names, IDs, numbers and groups are fixed, and the build stops if they're
+changed. `stratus_monitor`'s password, email and display name are yours to set.
+Each group is made with the app that uses it.
 
 Names starting with `stratus` (any case, any separator) are kept for what
 stratus ships, as names starting with `firn` are for firn: the build, the

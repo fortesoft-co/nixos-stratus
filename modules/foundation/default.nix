@@ -24,6 +24,9 @@ in
   imports = [
     ./options.nix
     ./secrets.nix
+    # Monitoring's options, so every app can say what it would have
+    # watched; monitoring itself is its own module.
+    ../monitoring/options.nix
   ];
 
   config = mkIf cfg.enable (mkMerge [

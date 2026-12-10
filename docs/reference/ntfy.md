@@ -7,7 +7,7 @@ Every option under `services.stratus.ntfy`, grouped by the file that declares it
 | File | Options | Units and commands |
 |---|---|---|
 | [modules/ntfy](#modulesntfy) | 0 | 1 |
-| [options](#options) | 12 | 0 |
+| [options](#options) | 13 | 0 |
 
 ## modules/ntfy
 
@@ -54,6 +54,13 @@ Whether to enable ntfy, push notifications, with the host's alerts sent to it.
 - Type: boolean
 - Default: `false`
 - Example: `true`
+
+### `metricsPort`
+
+Loopback port ntfy serves its metrics on, with monitoring on.
+
+- Type: 16 bit unsigned integer; between 0 and 65535 (both inclusive)
+- Default: `2587`
 
 ### `port`
 

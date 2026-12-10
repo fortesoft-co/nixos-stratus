@@ -12,5 +12,7 @@
   groups = {
     stratus_git_users.gidNumber = 29501;
     stratus_git_admins.gidNumber = 29502;
+    stratus_monitoring_users.gidNumber = 29503;
+    stratus_monitoring_admins.gidNumber = 29504;
   };
 }

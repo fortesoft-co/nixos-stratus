@@ -37,12 +37,14 @@
         inherit foundation;
         gitea = app "gitea" ./modules/gitea;
         ntfy = app "ntfy" ./modules/ntfy;
+        monitoring = app "monitoring" ./modules/monitoring;
         default = {
           key = "nixos-stratus/default";
           imports = [
             foundation
             self.nixosModules.gitea
             self.nixosModules.ntfy
+            self.nixosModules.monitoring
           ];
         };
       };
@@ -81,6 +83,7 @@
           foundation = import ./tests/foundation.nix { inherit pkgs self; };
           gitea = import ./tests/gitea.nix { inherit pkgs self; };
           ntfy = import ./tests/ntfy.nix { inherit pkgs self; };
+          monitoring = import ./tests/monitoring.nix { inherit pkgs self; };
         };
     };
 }
