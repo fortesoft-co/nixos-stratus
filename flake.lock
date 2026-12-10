@@ -264,11 +264,11 @@
         ]
       },
       "locked": {
-        "lastModified": 1796906291,
-        "narHash": "sha256-O2V7qw8CMWyH4DWsR8G2nqwyrgZHpzR7S5KRw+lL2h8=",
+        "lastModified": 1796935125,
+        "narHash": "sha256-NniD40EQLvNMVkWVyVQ9lRfb3IxcdjnPcZMTq/g300Q=",
         "owner": "fortesoft-co",
         "repo": "nixos-firn",
-        "rev": "c7469228dfe13bdf9c56915fd89c1ddb1d2090bc",
+        "rev": "a14b6fb855576c5885fa98cb7b71e14e9f65de7c",
         "type": "github"
       },
       "original": {
