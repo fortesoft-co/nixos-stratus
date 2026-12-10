@@ -215,6 +215,10 @@ in
           # Attachments (ntfy's own limit is 15M).
           client_max_body_size 20m;
         '';
+        # Signing in for a token (the web app's login) is where passwords
+        # get guessed: firn web's strict rate limit, on top of ntfy's own
+        # limit on failed logins. The rest stays on the default level.
+        rateLimit.paths."= /v1/account/token" = stratusDefault "strict";
       };
     }
 

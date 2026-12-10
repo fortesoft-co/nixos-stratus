@@ -24,6 +24,11 @@ services.stratus.ntfy = {
 Then subscribe to `alerts` on `https://ntfy.example.com` in ntfy's app, signed
 in as alice, or as bob with his token in the password field and no username.
 
+Signing in for a token (`/v1/account/token`, the web app's login) is on
+firn web's `strict` rate limit, on top of ntfy's own limit on failed
+logins; everything else is on the `default` level
+([firn's rate limits](https://github.com/fortesoft-co/nixos-firn/blob/main/docs/web.md#rate-limits)).
+
 ## Accounts
 
 ntfy's apps sign in to ntfy itself, so it has its own accounts, separate from

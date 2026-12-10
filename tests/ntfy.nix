@@ -304,6 +304,16 @@ pkgs.testers.runNixOSTest {
         )
         assert json.loads(out)["healthy"], out
 
+    with subtest("guessing passwords for a token is slowed down"):
+        guess = (
+            "curl -sk -o /dev/null -w '%{http_code}' -X POST -u bob:wrong"
+            " -H 'CF-Connecting-IP: 203.0.113.60'"
+            " --resolve ntfy.example.com:443:127.0.0.1 https://ntfy.example.com/v1/account/token"
+        )
+        codes = [machine.succeed(guess) for _ in range(22)]
+        assert codes[:21] == ["401"] * 21 and codes[21] == "429", codes
+        machine.succeed("journalctl -u nginx | grep -q 'limiting requests.*client: 203.0.113.60'")
+
     with subtest("passwords reach ntfy only as hashes, in a root-only file"):
         assert machine.succeed(f"stat -c '%a %U' {env_file}").strip() == "600 root"
         assert machine.succeed("stat -c '%a %U' /run/stratus-ntfy").strip() == "700 root"
