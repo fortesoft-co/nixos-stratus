@@ -16,6 +16,7 @@ let
       modules = [
         self.nixosModules.default
         self.nixosModules.gitea
+        self.nixosModules.ntfy
         self.nixosModules.foundation
       ];
     }).options.services.stratus;

@@ -13,7 +13,7 @@ working together: one account for everything, a name and a real certificate for
 each app, and access decided by group. You bring the values that are yours (a
 domain, a secret, who gets in) and turn an app on.
 
-> **Status:** pre-1.0, with one app so far. Options may still change between
+> **Status:** pre-1.0, with two apps so far. Options may still change between
 > commits. Tested against nixos-unstable.
 
 ## Apps
@@ -21,6 +21,7 @@ domain, a secret, who gets in) and turn an app on.
 | App | Options | What it's wired to |
 |---|---|---|
 | [Gitea](docs/gitea.md) | `services.stratus.gitea` | A vhost with a certificate, public or LAN-only; sign-in only through Authentik, gated by group; accounts that follow who may use it; git over the host's sshd |
+| [ntfy](docs/ntfy.md) | `services.stratus.ntfy` | A vhost with a certificate, public or LAN-only; accounts and their access declared, nobody else let in; the host's alerts sent to it |
 
 An app's own NixOS options (`services.gitea`, …) are still there for everything
 else: package, database, where its data lives. stratus only sets defaults, plus
@@ -109,6 +110,7 @@ nix flake check
 | Check | What it proves |
 |---|---|
 | `gitea` | `git.<domain>` with stratus's groups and numbers; served under its name, with nothing shown before sign-in; large pushes over HTTPS with a token; git over sshd, with the Gitea user held to its keys and other users unaffected; the Authentik client and Gitea's login source come from config, with a client secret made on the host; a full sign-in creates the account under the person's ID; someone outside the group gets none; leaving the group blocks sign-in and tokens, and coming back lifts it, while an admin's block stays; every name Gitea holds is published; the client secret is on no command line |
+| `ntfy` | `ntfy.<domain>`, closed to anyone without an account; accounts, tokens and access from config, with passwords reaching ntfy only as hashes, in a root-only file, kept the same across restarts; an admin gets every topic; the alerts account only publishes, with a token made on the host; a failing unit arrives on the alerts topic; an unreadable secret stops ntfy and says which; a switch moves ntfy into `stateDir`, removes a dropped account and wakes `stratus_monitor` |
 | `foundation` | firn on, with stratus's defaults, each overridable; Authentik at `auth.<domain>`, public once an app is; certificates need a DNS host's token, any of lego's; a public app needs a tunnel; the secrets nobody types made once, root-only, never replaced, and a path of yours wins; `stratus_monitor` shipped with fixed values; names starting with `stratus` refused |
 | `docs` | Every option is in its page; every link resolves; the [options reference](docs/reference) matches the modules, rewritten with `nix run .#update-reference` (no VM) |
 

@@ -19,5 +19,6 @@
       secrets.generate = true;
     };
     services.firn.tunnelConfig.cloudflare.dnsTokenFile = "/run/secrets/cloudflare";
+    services.stratus.ntfy.enable = true;
   };
 }

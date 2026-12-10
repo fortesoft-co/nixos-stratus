@@ -137,7 +137,7 @@ The disk must be mounted by the host; the services wait for it. Without
 
 | Name | Number | |
 |---|---|---|
-| `stratus_monitor` | 29500 | For the monitoring to come. No password, so nobody signs in as it. |
+| `stratus_monitor` | 29500 | For the monitoring to come. No password, so nobody signs in as it. [ntfy](ntfy.md#what-stratus-ships) has one of its own. |
 
 Its name, ID, number and groups are fixed, and the build stops if they're
 changed. Its password, email and display name are yours to set.

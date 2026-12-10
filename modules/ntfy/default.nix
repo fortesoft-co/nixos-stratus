@@ -1,0 +1,236 @@
+# ntfy on the stratus foundation: a vhost with a certificate (public or
+# LAN-only), accounts and their access declared, nobody else let in, and the
+# host's alerts (services.firn.alerts) published to it over loopback.
+# Everything about ntfy itself stays on services.ntfy-sh. With
+# services.stratus.stateDir, ntfy's folder is ntfy/ in it.
+{
+  config,
+  lib,
+  pkgs,
+  ...
+}:
+with lib;
+let
+  inherit (import ../../lib/defaults.nix { inherit lib; }) stratusDefault;
+  cfg = config.services.stratus.ntfy;
+  stratus = config.services.stratus;
+  ntfy = config.services.ntfy-sh;
+
+  alertsUser = "stratus_alerts";
+  shippedUsers = [ "stratus_monitor" ];
+  generatedToken = "${stratus.secrets.dir}/ntfy-alerts-token";
+
+  runDir = "/run/stratus-ntfy";
+  urlsFile = "/run/stratus-ntfy-alerts/urls";
+  dataDir = if stratus.stateDir != null then "${stratus.stateDir}/ntfy" else null;
+
+  # Dormant until it has a password or a token: what stratus ships.
+  active = filterAttrs (_: u: u.passwordFile != null || u.tokens != { }) cfg.users;
+  alertsOn = cfg.alerts.enable && cfg.alerts.tokenFile != null;
+
+  access =
+    concatLists (
+      mapAttrsToList (
+        name: u: optionals (!u.admin) (mapAttrsToList (topic: p: "${name}:${topic}:${p}") u.access)
+      ) active
+    )
+    ++ optional alertsOn "${alertsUser}:${cfg.topics.alerts}:write-only";
+
+  provisionConfig = pkgs.writeText "stratus-ntfy-accounts.json" (
+    builtins.toJSON {
+      users =
+        mapAttrsToList (name: u: {
+          inherit name;
+          inherit (u) passwordFile tokens;
+          role = if u.admin then "admin" else "user";
+        }) active
+        ++ optional alertsOn {
+          name = alertsUser;
+          role = "user";
+          passwordFile = null;
+          tokens.alerts = cfg.alerts.tokenFile;
+          derive = cfg.alerts.tokenFile == generatedToken;
+        };
+      alerts =
+        if alertsOn then
+          {
+            user = alertsUser;
+            topic = cfg.topics.alerts;
+            inherit (cfg) port;
+            inherit (cfg.alerts) tokenFile;
+            derive = cfg.alerts.tokenFile == generatedToken;
+            inherit urlsFile;
+          }
+        else
+          null;
+      envFile = "${runDir}/env";
+      cacheFile = "/var/lib/stratus-ntfy/hashes.json";
+    }
+  );
+  python = pkgs.python3.withPackages (ps: [ ps.bcrypt ]);
+  provision = mode: "${python}/bin/python3 -I ${./provision.py} ${mode} ${provisionConfig}";
+
+  reserved = name: builtins.match "(firn|stratus).*" (toLower name) != null;
+  badNames = filter (n: builtins.match "[-_.+@a-zA-Z0-9]+" n == null) (attrNames cfg.users);
+  takenNames = filter (n: reserved n && !elem n shippedUsers) (attrNames cfg.users);
+  noCredentials = filter (n: !elem n shippedUsers && !(active ? ${n})) (attrNames cfg.users);
+  badLabels = concatLists (
+    mapAttrsToList (
+      name: u: map (l: "${name}.${l}") (filter (l: builtins.match "[-_. A-Za-z0-9]+" l == null) (attrNames u.tokens))
+    ) cfg.users
+  );
+in
+{
+  imports = [ ./options.nix ];
+
+  config = mkIf cfg.enable (mkMerge [
+    {
+      assertions = [
+        {
+          assertion = stratus.enable;
+          message = "services.stratus.ntfy needs the foundation: services.stratus.enable, with its domain.";
+        }
+        {
+          assertion = cfg.alerts.enable -> cfg.alerts.tokenFile != null;
+          message = ''
+            services.stratus.ntfy.alerts.tokenFile: set it to a file holding an
+            ntfy token (`ntfy token generate`), or turn on
+            services.stratus.secrets.generate to have one made, or set
+            alerts.enable = false.'';
+        }
+        {
+          assertion = badNames == [ ];
+          message = "services.stratus.ntfy.users: ntfy allows letters, digits and - _ . + @ in names, not: ${concatStringsSep ", " badNames}.";
+        }
+        {
+          assertion = takenNames == [ ];
+          message = "services.stratus.ntfy.users: names starting with firn or stratus are for accounts stratus ships, not: ${concatStringsSep ", " takenNames}.";
+        }
+        {
+          assertion = noCredentials == [ ];
+          message = "services.stratus.ntfy.users: ${concatStringsSep ", " noCredentials} need a passwordFile, tokens, or both.";
+        }
+        {
+          assertion = badLabels == [ ];
+          message = "services.stratus.ntfy.users: token labels take letters, digits, spaces and - _ ., not: ${concatStringsSep ", " badLabels}.";
+        }
+        {
+          assertion = ntfy.environmentFile == null;
+          message = ''
+            services.ntfy-sh.environmentFile: stratus passes ntfy its accounts
+            through the environment; put other settings in
+            services.ntfy-sh.settings.'';
+        }
+        {
+          assertion = !cfg.users.stratus_monitor.admin;
+          message = "services.stratus.ntfy.users.stratus_monitor reads; it can't be an admin.";
+        }
+      ];
+
+      # Shipped, dormant until it has a password or a token.
+      services.stratus.ntfy.users.stratus_monitor = { };
+
+      services.ntfy-sh = {
+        enable = true;
+        settings = {
+          base-url = stratusDefault "https://${cfg.domain}";
+          listen-http = stratusDefault "127.0.0.1:${toString cfg.port}";
+          behind-proxy = stratusDefault true;
+          # Nobody without an account, and no sign-ups: accounts are declared.
+          auth-default-access = stratusDefault "deny-all";
+          enable-login = stratusDefault true;
+          enable-signup = stratusDefault false;
+          auth-access = access;
+        };
+      };
+
+      # The declared accounts, written as root (+) at every start of ntfy,
+      # so it always starts on the current files. systemd reads the
+      # environment file anew for each command, so ntfy gets this start's.
+      systemd.services.ntfy-sh = {
+        restartTriggers = [ provisionConfig ];
+        serviceConfig = {
+          ExecStartPre = [ "+${provision "accounts"}" ];
+          EnvironmentFile = mkForce "-${runDir}/env";
+        };
+      };
+
+      services.stratus.secrets.generated = mkIf (alertsOn && cfg.alerts.tokenFile == generatedToken) {
+        ntfy-alerts-token.usedBy = [
+          "ntfy-sh.service"
+          "stratus-ntfy-alert-url.service"
+        ];
+      };
+
+      services.stratus.publicApps = mkIf cfg.public [ "ntfy" ];
+
+      services.firn.web.vhosts.${cfg.domain} = {
+        port = cfg.port;
+        public = cfg.public;
+        tls = true;
+        # Subscriptions are long-lived streams (WebSocket, JSON, SSE).
+        proxyWebsockets = true;
+        rootExtraConfig = ''
+          proxy_buffering off;
+          proxy_request_buffering off;
+          proxy_read_timeout 3m;
+          proxy_send_timeout 3m;
+          # Attachments (ntfy's own limit is 15M).
+          client_max_body_size 20m;
+        '';
+      };
+    }
+
+    (mkIf alertsOn {
+      services.firn.alerts = {
+        enable = stratusDefault true;
+        urlsFile = stratusDefault urlsFile;
+      };
+    })
+
+    (mkIf (alertsOn && config.services.firn.alerts.urlsFile == urlsFile) {
+      # The URL carries stratus_alerts's token: built at runtime, root-only.
+      systemd.services =
+        {
+          stratus-ntfy-alert-url = {
+            description = "Apprise URL for the host's alerts, to ntfy";
+            # At boot, so a bad token shows before the first alert needs it.
+            wantedBy = [ "multi-user.target" ];
+            # No default dependencies, like the alert units that require it.
+            unitConfig.DefaultDependencies = false;
+            restartTriggers = [ provisionConfig ];
+            serviceConfig = {
+              Type = "oneshot";
+              RemainAfterExit = true;
+              ExecStart = provision "alert-url";
+              RuntimeDirectory = "stratus-ntfy-alerts";
+              RuntimeDirectoryMode = "0700";
+              UMask = "0077";
+            };
+          };
+        }
+        // genAttrs [ "firn-alert-failed@" "firn-alert-ok@" ] (_: {
+          requires = [ "stratus-ntfy-alert-url.service" ];
+          after = [ "stratus-ntfy-alert-url.service" ];
+        });
+    })
+
+    (mkIf (dataDir != null) {
+      services.ntfy-sh.settings = {
+        auth-file = stratusDefault "${dataDir}/user.db";
+        cache-file = stratusDefault "${dataDir}/cache-file.db";
+        attachment-cache-dir = stratusDefault "${dataDir}/attachments";
+      };
+      # A fixed user: DynamicUser's state can't live outside /var/lib.
+      systemd.services.ntfy-sh = {
+        serviceConfig = {
+          DynamicUser = mkForce false;
+          Group = ntfy.group;
+          ReadWritePaths = [ dataDir ];
+        };
+        unitConfig.RequiresMountsFor = [ dataDir ];
+      };
+      systemd.tmpfiles.rules = [ "d ${dataDir} 0750 ${ntfy.user} ${ntfy.group} - -" ];
+    })
+  ]);
+}
