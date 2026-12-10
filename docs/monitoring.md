@@ -72,11 +72,14 @@ services.stratus.monitoring.watch = {
 
 ## Alerts
 
-A firing alert goes to ntfy, on the host's own alerts topic unless you set
-`ntfy.topic`, so one subscription has everything. It's sent over loopback as
-`stratus_alerts`, ntfy's [alerts account](ntfy.md#alerts), which may write to
-that topic too. Alerts of the same kind on the same thing come together, a
-firing one again every 12 hours, and a last message when it clears.
+A firing alert goes to ntfy like the host's own: to `alerts`, with every alert,
+and to its entry's app's topic, or else `alerts-host` (see [ntfy's
+alerts](ntfy.md#alerts)). `gitea`'s alerts go to `alerts-gitea`,
+`monitoring`'s to `alerts-monitoring`, and `host`'s, `disks`' and
+`certificates`' to `alerts-host`; an entry of yours goes to `alerts-host`
+unless a route claims it. It's sent over loopback as `stratus_alerts`. Alerts
+of the same kind on the same thing come together, a firing one again every 12
+hours, and a last message when it clears.
 
 `ntfy.priority` sets ntfy's priority by severity: `critical` is urgent,
 `warning` default and `info` low. A cleared alert is low.
@@ -152,7 +155,6 @@ their usual place inside their own units only. Their own settings stay on
 | `retention.time` | `30d` | How long Prometheus keeps data. |
 | `retention.size` | `null` | Most disk it may use. |
 | `ntfy.enable` | with ntfy's alerts | Send alerts to ntfy. |
-| `ntfy.topic` | ntfy's `topics.alerts` | Topic they go to. |
 | `ntfy.priority` | critical urgent, warning default, info low | ntfy priority by severity. |
 | `sso.clientId` | `grafana` | OAuth2 client ID. |
 | `sso.clientSecretFile` | generated, with `secrets.generate` | Its client secret. |

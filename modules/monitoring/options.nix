@@ -92,19 +92,11 @@ in
         defaultText = literalExpression "services.stratus.ntfy.enable && services.stratus.ntfy.alerts.enable";
         description = ''
           Send Prometheus's alerts to stratus's ntfy, as `stratus_alerts`
-          (services.stratus.ntfy.alerts), over loopback. Off: they stay in
-          Alertmanager, for a receiver of your own
+          (services.stratus.ntfy.alerts), over loopback: each to the topic
+          with every alert, and to its entry's app's topic
+          (services.stratus.ntfy.alerts.routes) or else the host's. Off:
+          they stay in Alertmanager, for a receiver of your own
           (services.prometheus.alertmanager.configuration).
-        '';
-      };
-
-      topic = mkOption {
-        type = types.strMatching "[-_A-Za-z0-9]{1,64}";
-        default = ntfy.topics.alerts;
-        defaultText = literalExpression "services.stratus.ntfy.topics.alerts";
-        description = ''
-          Topic Prometheus's alerts go to: by default the host's own alerts
-          topic, so one subscription has everything.
         '';
       };
 

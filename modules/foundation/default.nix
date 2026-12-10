@@ -24,9 +24,10 @@ in
   imports = [
     ./options.nix
     ./secrets.nix
-    # Monitoring's options, so every app can say what it would have
-    # watched; monitoring itself is its own module.
+    # Monitoring's and ntfy's options, so every app can say what it would
+    # have watched and where its alerts go; each is its own module.
     ../monitoring/options.nix
+    ../ntfy/options.nix
   ];
 
   config = mkIf cfg.enable (mkMerge [
@@ -40,6 +41,19 @@ in
       };
 
       services.firn.web.enable = stratusDefault true;
+
+      # Authentik's alerts have a topic of their own: whoever looks after
+      # accounts and sign-in may not look after the host, and its logs name
+      # people.
+      services.stratus.ntfy.alerts.routes.authentik = mkIf firn.authentik.enable {
+        units = [
+          "authentik*"
+          "firn-users*"
+          "firn-joining*"
+          "firn-member-lists*"
+          "firn-authentik-*"
+        ];
+      };
 
       services.firn.authentik = {
         enable = stratusDefault true;

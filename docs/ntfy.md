@@ -51,19 +51,42 @@ A changed password or token file takes effect when stratus reads it again:
 
 ## Alerts
 
-The host's alerts ([firn's](https://github.com/fortesoft-co/nixos-firn), for
-its own units and whichever you add to `services.firn.alerts.units`) go to the
-`topics.alerts` topic, `alerts` unless you rename it. They're sent over
-loopback, so they still get out when nginx, DNS or the tunnel is what broke.
+The host's alerts ([firn's](https://github.com/fortesoft-co/nixos-firn): a unit
+failing, and working again, for firn's own units and whichever you add to
+`services.firn.alerts.units`) and [monitoring's](monitoring.md#alerts) are sent
+over loopback, so they still get out when nginx, DNS or the tunnel is what
+broke. Each goes to two topics:
+
+| Topic | What's on it |
+|---|---|
+| `alerts` | Every alert. Subscribe to it for everything. |
+| `alerts-<app>` | One app's: `alerts-gitea`, `alerts-ntfy`, `alerts-monitoring`, and `alerts-authentik` for sign-in and accounts. |
+| `alerts-host` | Everything no app claims: the host and its foundation (web, DNS, tunnel, certificates), its disks, and the units you add. |
+
+Every alert is on `alerts` and on exactly one of the others. So either
+subscribe to `alerts`, or pick: `alerts-host` and the apps you care about.
+Subscribed to both kinds, you'd get an alert twice. Each topic can also be
+given to someone on its own, with `users.<name>.access`, so the person who
+looks after Gitea can read `alerts-gitea` and nothing else.
+
+Each app adds its own route, under `alerts.routes.<name>`: its `topic`
+(`alerts-<name>` unless you rename it), the `units` whose failures are its own
+(`*` matches any characters), and the monitoring entries (`watch`) whose
+alerts are its own. Add one for a service of yours:
+
+```nix
+services.stratus.ntfy.alerts.routes.wiki.units = [ "wiki.service" ];
+```
+
+The other topics are `topics.alerts` and `topics.host`. Renaming one moves
+everyone's access with it; subscribe to the new name.
 
 They're published as **`stratus_alerts`**, an account that may only write to
-that topic. Its token is made on the host with
+these topics. Its token is made on the host with
 [`secrets.generate`](foundation.md#secrets); otherwise set `alerts.tokenFile`.
 To send the host's alerts somewhere else, set `alerts.enable = false`, or your
-own `services.firn.alerts.urlsFile`, which wins.
-
-[Monitoring](monitoring.md#alerts) sends its alerts as `stratus_alerts` too, to
-the same topic unless you give it another.
+own `services.firn.alerts.command`, which wins. Your own
+`services.firn.alerts.urlsFile` gets them too, besides ntfy.
 
 ## What stratus ships
 
@@ -94,9 +117,13 @@ ID, not its content: `services.ntfy-sh.settings.upstream-base-url =
 | `public` | `false` | Reachable from the internet, through the tunnel. |
 | `port` | `2586` | Loopback port. |
 | `metricsPort` | `2587` | Loopback port of its metrics, with [monitoring](monitoring.md) on. |
-| `topics.alerts` | `alerts` | Topic the host's alerts go to. |
+| `topics.alerts` | `alerts` | Topic with every alert. |
+| `topics.host` | `alerts-host` | Topic with the alerts no app claims. |
 | `alerts.enable` | `true` | Send the host's alerts to it. |
 | `alerts.tokenFile` | generated, with `secrets.generate` | `stratus_alerts`'s token. |
+| `alerts.routes.<name>.topic` | `alerts-<name>` | An app's topic. |
+| `alerts.routes.<name>.units` | `[ ]` | Units whose alerts are its. |
+| `alerts.routes.<name>.watch` | `[ ]` | Monitoring entries whose alerts are its. |
 | `users.<name>.passwordFile` | `null` | The account's password. |
 | `users.<name>.tokens` | `{ }` | Its tokens, by label. |
 | `users.<name>.access` | the alerts topic, read-only | Topics it may use. |

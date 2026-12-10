@@ -7,7 +7,7 @@ Every option under `services.stratus.monitoring`, grouped by the file that decla
 | File | Options | Units and commands |
 |---|---|---|
 | [modules/monitoring](#modulesmonitoring) | 0 | 1 |
-| [options](#options) | 22 | 0 |
+| [options](#options) | 21 | 0 |
 | [watches](#watches) | 0 | 2 |
 
 ## modules/monitoring
@@ -40,8 +40,10 @@ sign-in through Authentik.
 ### `ntfy.enable`
 
 Send Prometheus's alerts to stratus's ntfy, as `stratus_alerts`
-(services.stratus.ntfy.alerts), over loopback. Off: they stay in
-Alertmanager, for a receiver of your own
+(services.stratus.ntfy.alerts), over loopback: each to the topic
+with every alert, and to its entry's app's topic
+(services.stratus.ntfy.alerts.routes) or else the host's. Off:
+they stay in Alertmanager, for a receiver of your own
 (services.prometheus.alertmanager.configuration).
 
 - Type: boolean
@@ -62,14 +64,6 @@ severity not listed gets `default`; a resolved alert gets `low`.
     warning = "default";
   }
   ```
-
-### `ntfy.topic`
-
-Topic Prometheus's alerts go to: by default the host's own alerts
-topic, so one subscription has everything.
-
-- Type: string matching the pattern [-_A-Za-z0-9]{1,64}
-- Default: `services.stratus.ntfy.topics.alerts`
 
 ### `ports.alertmanager`
 

@@ -77,23 +77,40 @@ assert
   lib.sort lib.lessThan n.auth-access == [
     "alice:alerts:read-only"
     "bob:alerts:read-only"
+    "stratus_alerts:alerts-authentik:write-only"
+    "stratus_alerts:alerts-host:write-only"
+    "stratus_alerts:alerts-ntfy:write-only"
     "stratus_alerts:alerts:write-only"
   ];
-# The host's alerts go to it, with a token made on the host.
+# The host's alerts go to it, with a token made on the host: each to the
+# topic with every alert, and its app's (Authentik's, ntfy's) or the host's.
 assert plain.services.firn.alerts.enable;
-assert plain.services.firn.alerts.urlsFile == "/run/stratus-ntfy-alerts/urls";
+assert lib.hasSuffix "alert.py" (lib.elemAt plain.services.firn.alerts.command 2);
+assert plain.services.stratus.ntfy.alerts.routes.authentik.topic == "alerts-authentik";
+assert lib.elem "ntfy-sh.service" plain.services.firn.alerts.units;
 assert plain.services.stratus.secrets.generated ? ntfy-alerts-token;
 assert lib.elem "ntfy-sh.service" plain.systemd.services.stratus-secrets.requiredBy;
-assert plain.systemd.services."firn-alert-failed@".requires == [ "stratus-ntfy-alert-url.service" ];
+assert plain.systemd.services."firn-alert-failed@".requires == [ "stratus-ntfy-alerts-token.service" ];
 # Renaming the topic moves everyone's access.
 assert lib.elem "alice:alarms:read-only" (evalWith { services.stratus.ntfy.topics.alerts = "alarms"; })
 .services.ntfy-sh.settings.auth-access;
-# Your own alert URLs win, and then nothing waits for ntfy's.
+# A route's topic can be renamed; the alerts account may write to it.
+assert lib.elem "stratus_alerts:sign-in:write-only" (evalWith {
+  services.stratus.ntfy.alerts.routes.authentik.topic = "sign-in";
+}).services.ntfy-sh.settings.auth-access;
+# Your own alert command wins, and then nothing waits for ntfy's token;
+# your own URLs go alongside.
+assert
+  let
+    c = evalWith { services.firn.alerts.command = "/run/mine"; };
+  in
+  c.services.firn.alerts.command == [ "/run/mine" ] && c.systemd.services."firn-alert-failed@".requires == [ ];
 assert
   let
     c = evalWith { services.firn.alerts.urlsFile = "/run/mine"; };
   in
-  c.services.firn.alerts.urlsFile == "/run/mine" && c.systemd.services."firn-alert-failed@".requires == [ ];
+  c.services.firn.alerts.urlsFile == "/run/mine"
+  && c.systemd.services."firn-alert-failed@".requires == [ "stratus-ntfy-alerts-token.service" ];
 # Public: through the tunnel.
 assert lib.elem "ntfy" (evalWith { services.stratus.ntfy.public = true; }).services.stratus.publicApps;
 # Its folder: ntfy/ in the foundation's stateDir, with a fixed user.
@@ -176,7 +193,18 @@ pkgs.testers.runNixOSTest {
           ExecStart = "${pkgs.coreutils}/bin/false";
         };
       };
-      services.firn.alerts.units = [ "boom.service" ];
+      # And one an app claims: its alerts go to that app's topic.
+      systemd.services.boomapp = {
+        serviceConfig = {
+          Type = "oneshot";
+          ExecStart = "${pkgs.coreutils}/bin/false";
+        };
+      };
+      services.firn.alerts.units = [
+        "boom.service"
+        "boomapp.service"
+      ];
+      services.stratus.ntfy.alerts.routes.boomapp.units = [ "boomapp*" ];
 
       # ntfy kept in stratus's folder, bob gone, stratus_monitor awake.
       # firn's own state stays put: test VMs don't carry its bind mounts.
@@ -233,19 +261,42 @@ pkgs.testers.runNixOSTest {
         assert not can_read(nobody) and not can_write(nobody)
         assert not can_read("-u alice:wrong")
 
-    with subtest("the alerts account only publishes, to the alerts topic"):
+    with subtest("the alerts account only publishes, to the alert topics"):
         key = machine.succeed("cat /var/lib/stratus/secrets/ntfy-alerts-token")
         alerts = f"-H 'Authorization: Bearer tk_{key[:29]}'"
         assert can_write(alerts) and not can_read(alerts)
+        for topic in ["alerts-host", "alerts-authentik", "alerts-ntfy", "alerts-boomapp"]:
+            assert can_write(alerts, topic), topic
         assert not can_write(alerts, "other")
-        urls = machine.succeed("cat /run/stratus-ntfy-alerts/urls").strip()
-        assert urls == f"ntfy://tk_{key[:29]}@127.0.0.1:2586/alerts", urls
+        # Its token, for the alert units: root's alone.
+        machine.wait_for_unit("stratus-ntfy-alerts-token.service")
+        assert machine.succeed("cat /run/stratus-ntfy-alerts/token").strip() == f"tk_{key[:29]}"
+        assert machine.succeed("stat -c '%a %U' /run/stratus-ntfy-alerts/token").strip() == "600 root"
 
-    with subtest("a failing unit is an alert on the topic"):
+    def titles(topic):
+        out = machine.succeed(f"curl -sf {carol} '{url}/{topic}/json?poll=1'")
+        return [json.loads(l).get("title", "") for l in out.splitlines()]
+
+    with subtest("a failing unit is an alert on the topic with all, and on the host's"):
         machine.fail("systemctl start boom.service")
         machine.wait_until_succeeds(
-            f"curl -sf {alice} '{url}/alerts/json?poll=1' | grep -q boom", timeout=180
+            f"curl -sf {alice} '{url}/alerts/json?poll=1' | grep -q 'boom.service failed'", timeout=180
         )
+        machine.wait_until_succeeds(
+            f"curl -sf {carol} '{url}/alerts-host/json?poll=1' | grep -q 'boom.service failed'", timeout=60
+        )
+        m = [json.loads(l) for l in machine.succeed(f"curl -sf {alice} '{url}/alerts/json?poll=1'").splitlines()]
+        boom = next(x for x in m if "boom.service failed" in x.get("title", ""))
+        assert boom["priority"] == 4 and "boom.service failed (exit-code)" in boom["message"], boom
+
+    with subtest("an app's failing unit goes to its own topic instead of the host's"):
+        machine.fail("systemctl start boomapp.service")
+        machine.wait_until_succeeds(
+            f"curl -sf {carol} '{url}/alerts-boomapp/json?poll=1' | grep -q 'boomapp.service failed'", timeout=180
+        )
+        assert any("boomapp.service failed" in t for t in titles("alerts")), titles("alerts")
+        assert not any("boomapp" in t for t in titles("alerts-host")), titles("alerts-host")
+        assert not any("boom.service" in t for t in titles("alerts-boomapp")), titles("alerts-boomapp")
 
     with subtest("served under its name, through nginx"):
         out = machine.succeed(

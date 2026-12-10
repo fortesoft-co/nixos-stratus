@@ -67,6 +67,16 @@ in
 
     services.stratus.publicApps = mkIf cfg.public [ "gitea" ];
 
+    # Its own alerts: its failures, its accounts' upkeep, its monitoring.
+    services.firn.alerts.units = [ "gitea.service" ];
+    services.stratus.ntfy.alerts.routes.gitea = {
+      units = [
+        "gitea.service"
+        "firn-app-access-gitea*"
+      ];
+      watch = [ "gitea" ];
+    };
+
     services.firn.web.vhosts.${cfg.domain} = {
       port = cfg.port;
       public = cfg.public;

@@ -7,7 +7,7 @@ NTFY_AUTH_USERS (name:bcrypt-hash:role) and NTFY_AUTH_TOKENS
 password's hash is kept (root-only) and reused while the password still
 matches it, so ntfy doesn't see a changed account at every start.
 
-`alert-url`: writes the Apprise URL firn's alerts publish with.
+`alert-token`: writes the alerts account's token, for firn's alert units.
 
 `bridge-auth OUT`: writes the alerts account's token as an
 alertmanager-ntfy config file (monitoring's alerts publish with it).
@@ -84,15 +84,15 @@ def write(path, text):
     os.replace(tmp, path)
 
 
-if mode in ("alert-url", "bridge-auth"):
+if mode in ("alert-token", "bridge-auth"):
     a = cfg["alerts"]
     t = token(a["tokenFile"], f"user {a['user']}", a["derive"])
     if t is None:
         for p in problems:
             print(p, file=sys.stderr)
         sys.exit(1)
-    if mode == "alert-url":
-        write(a["urlsFile"], f"ntfy://{t}@127.0.0.1:{a['port']}/{a['topic']}\n")
+    if mode == "alert-token":
+        write(a["out"], t + "\n")
     else:
         # The token is letters, digits, - and _ only: safe in YAML quotes.
         write(sys.argv[3], f'ntfy:\n  auth:\n    token: "{t}"\n')

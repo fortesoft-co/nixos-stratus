@@ -21,7 +21,7 @@ let
   generatedToken = "${stratus.secrets.dir}/ntfy-alerts-token";
 
   runDir = "/run/stratus-ntfy";
-  urlsFile = "/run/stratus-ntfy-alerts/urls";
+  alertTokenFile = "/run/stratus-ntfy-alerts/token";
   dataDir = if stratus.stateDir != null then "${stratus.stateDir}/ntfy" else null;
 
   # Dormant until it has a password or a token: what stratus ships.
@@ -34,9 +34,30 @@ let
         name: u: optionals (!u.admin) (mapAttrsToList (topic: p: "${name}:${topic}:${p}") u.access)
       ) active
     )
-    ++ optionals alertsOn (
-      map (t: "${alertsUser}:${t}:write-only") (unique ([ cfg.topics.alerts ] ++ cfg.alerts.extraTopics))
-    );
+    ++ optionals alertsOn (map (t: "${alertsUser}:${t}:write-only") alertTopics);
+
+  # Every alert goes to topics.alerts, and to its app's topic or the host's.
+  alertTopics = unique (
+    [
+      cfg.topics.alerts
+      cfg.topics.host
+    ]
+    ++ mapAttrsToList (_: r: r.topic) cfg.alerts.routes
+  );
+  publishConfig = pkgs.writeText "stratus-ntfy-publish.json" (
+    builtins.toJSON {
+      inherit (cfg) port;
+      all = cfg.topics.alerts;
+      host = cfg.topics.host;
+      routes = mapAttrsToList (_: r: { inherit (r) topic units; }) cfg.alerts.routes;
+    }
+  );
+  publish = [
+    "${pkgs.python3}/bin/python3"
+    "-I"
+    "${./alert.py}"
+    "${publishConfig}"
+  ];
 
   provisionConfig = pkgs.writeText "stratus-ntfy-accounts.json" (
     builtins.toJSON {
@@ -57,11 +78,10 @@ let
         if alertsOn then
           {
             user = alertsUser;
-            topic = cfg.topics.alerts;
             inherit (cfg) port;
             inherit (cfg.alerts) tokenFile;
             derive = cfg.alerts.tokenFile == generatedToken;
-            inherit urlsFile;
+            out = alertTokenFile;
           }
         else
           null;
@@ -165,11 +185,21 @@ in
       services.stratus.secrets.generated = mkIf (alertsOn && cfg.alerts.tokenFile == generatedToken) {
         ntfy-alerts-token.usedBy = [
           "ntfy-sh.service"
-          "stratus-ntfy-alert-url.service"
+          "stratus-ntfy-alerts-token.service"
         ];
       };
 
       services.stratus.publicApps = mkIf cfg.public [ "ntfy" ];
+
+      # Its own alerts: its failures can only be sent once it's back.
+      services.firn.alerts.units = [ "ntfy-sh.service" ];
+      services.stratus.ntfy.alerts.routes.ntfy = {
+        units = [
+          "ntfy-sh.service"
+          "stratus-ntfy-*"
+        ];
+        watch = [ "ntfy" ];
+      };
 
       services.firn.web.vhosts.${cfg.domain} = {
         port = cfg.port;
@@ -191,16 +221,17 @@ in
     (mkIf alertsOn {
       services.firn.alerts = {
         enable = stratusDefault true;
-        urlsFile = stratusDefault urlsFile;
+        command = stratusDefault publish;
       };
     })
 
-    (mkIf (alertsOn && config.services.firn.alerts.urlsFile == urlsFile) {
-      # The URL carries stratus_alerts's token: built at runtime, root-only.
+    (mkIf (alertsOn && config.services.firn.alerts.command == publish) {
+      # stratus_alerts's token, for the alert units: written at runtime,
+      # root-only, and handed to them as a credential.
       systemd.services =
         {
-          stratus-ntfy-alert-url = {
-            description = "Apprise URL for the host's alerts, to ntfy";
+          stratus-ntfy-alerts-token = {
+            description = "ntfy token for the host's alerts";
             # At boot, so a bad token shows before the first alert needs it.
             wantedBy = [ "multi-user.target" ];
             # No default dependencies, like the alert units that require it.
@@ -209,7 +240,7 @@ in
             serviceConfig = {
               Type = "oneshot";
               RemainAfterExit = true;
-              ExecStart = provision "alert-url";
+              ExecStart = provision "alert-token";
               RuntimeDirectory = "stratus-ntfy-alerts";
               RuntimeDirectoryMode = "0700";
               UMask = "0077";
@@ -217,8 +248,9 @@ in
           };
         }
         // genAttrs [ "firn-alert-failed@" "firn-alert-ok@" ] (_: {
-          requires = [ "stratus-ntfy-alert-url.service" ];
-          after = [ "stratus-ntfy-alert-url.service" ];
+          requires = [ "stratus-ntfy-alerts-token.service" ];
+          after = [ "stratus-ntfy-alerts-token.service" ];
+          serviceConfig.LoadCredential = [ "ntfy-token:${alertTokenFile}" ];
         });
     })
 

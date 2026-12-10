@@ -65,7 +65,6 @@ let
   noDisks = evalWith { services.stratus.monitoring.watch.disks.enable = false; };
   noGenerate = evalWith { services.stratus.secrets.generate = lib.mkForce false; };
   public = evalWith { services.stratus.monitoring.public = true; };
-  ownTopic = evalWith { services.stratus.monitoring.ntfy.topic = "monitoring"; };
   noNtfy = evalWith { services.stratus.ntfy.enable = lib.mkForce false; };
   relocated = evalWith { services.stratus.stateDir = "/srv/stratus"; };
 
@@ -197,10 +196,13 @@ assert plain.services.prometheus.extraFlags == [ ];
 assert
   (evalWith { services.stratus.monitoring.retention.size = "20GB"; }).services.prometheus.extraFlags
   == [ "--storage.tsdb.retention.size=20GB" ];
-# Alerts go to the host's alerts topic, or one of their own that
-# stratus_alerts may then write to too.
-assert plain.services.prometheus.alertmanager-ntfy.settings.ntfy.notification.topic == "alerts";
-assert lib.elem "stratus_alerts:monitoring:write-only" ownTopic.services.ntfy-sh.settings.auth-access;
+# Each alert twice: to the topic with all, and to its entry's app's topic
+# (monitoring's own entry is monitoring's) or the host's.
+assert
+  plain.services.prometheus.alertmanager-ntfy.settings.ntfy.notification.topic
+  == ''payload.receiver == "ntfy-all" ? "alerts" : (labels.watch == "monitoring" ? "alerts-monitoring" : (labels.watch == "ntfy" ? "alerts-ntfy" : ("alerts-host")))'';
+assert lib.elem "stratus_alerts:alerts-monitoring:write-only" plain.services.ntfy-sh.settings.auth-access;
+assert lib.elem "gitea" withGitea.services.stratus.ntfy.alerts.routes.gitea.watch;
 # Without ntfy they stay in Alertmanager.
 assert failing noNtfy == [ ];
 assert !noNtfy.services.prometheus.alertmanager-ntfy.enable;
@@ -324,8 +326,13 @@ pkgs.testers.runNixOSTest {
         in
         mount "authentik";
 
-      # Someone reading the alerts topic.
-      services.stratus.ntfy.users.reader.passwordFile = "/run/test-secrets/reader";
+      # Someone reading every alert topic.
+      services.stratus.ntfy.users.reader = {
+        passwordFile = "/run/test-secrets/reader";
+        access."alerts*" = "read-only";
+      };
+      # The test alert's entry belongs to an app.
+      services.stratus.ntfy.alerts.routes.testapp.watch = [ "test" ];
 
       services.stratus.monitoring.watch.test.rules = [
         {
@@ -385,15 +392,33 @@ pkgs.testers.runNixOSTest {
     with subtest("failed units show, from the host's exporter"):
         assert query("node_systemd_unit_state{name=\"prometheus.service\",state=\"active\"}")[0]["value"][1] == "1"
 
-    with subtest("a firing alert reaches ntfy's alerts topic, urgent, from stratus_alerts"):
+    def titles(topic):
+        out = machine.succeed(f"curl -sf {reader} 'http://127.0.0.1:2586/{topic}/json?poll=1'")
+        return [json.loads(l) for l in out.splitlines()]
+
+    with subtest("a firing alert reaches the topic with all, urgent, and its app's"):
         machine.wait_until_succeeds(
             f"curl -sf {reader} 'http://127.0.0.1:2586/alerts/json?poll=1' | grep -F 'The test alert fires'",
             timeout=300,
         )
-        msgs = [json.loads(l) for l in machine.succeed(f"curl -sf {reader} 'http://127.0.0.1:2586/alerts/json?poll=1'").splitlines()]
-        m = next(m for m in msgs if m.get("title") == "The test alert fires")
+        m = next(m for m in titles("alerts") if m.get("title") == "The test alert fires")
         assert m["priority"] == 5, m
         assert m["message"] == "It always does.", m
+        machine.wait_until_succeeds(
+            f"curl -sf {reader} 'http://127.0.0.1:2586/alerts-testapp/json?poll=1' | grep -F 'The test alert fires'",
+            timeout=60,
+        )
+        assert not any(m.get("title") == "The test alert fires" for m in titles("alerts-host"))
+
+    with subtest("an alert no app claims goes to the host's topic, low for info"):
+        # The VM has just started: HostRebooted fires.
+        machine.wait_until_succeeds(
+            f"curl -sf {reader} 'http://127.0.0.1:2586/alerts-host/json?poll=1' | grep -F 'The host restarted'",
+            timeout=300,
+        )
+        m = next(m for m in titles("alerts-host") if m.get("title") == "The host restarted")
+        assert m["priority"] == 2, m
+        assert any(m.get("title") == "The host restarted" for m in titles("alerts"))
         # The bridge's token file is root's alone.
         assert machine.succeed("stat -c '%a %U' /run/stratus-monitoring-ntfy/auth.yml").strip() == "600 root"
 

@@ -7,13 +7,13 @@ Every option under `services.stratus.ntfy`, grouped by the file that declares it
 | File | Options | Units and commands |
 |---|---|---|
 | [modules/ntfy](#modulesntfy) | 0 | 1 |
-| [options](#options) | 13 | 0 |
+| [options](#options) | 18 | 0 |
 
 ## modules/ntfy
 
 [`modules/ntfy/default.nix`](../../modules/ntfy/default.nix)
 
-Makes `stratus-ntfy-alert-url.service`.
+Makes `stratus-ntfy-alerts-token.service`.
 
 ## options
 
@@ -22,12 +22,66 @@ Makes `stratus-ntfy-alert-url.service`.
 ### `alerts.enable`
 
 Send the host's alerts (services.firn.alerts: a unit failing, and
-working again) to `topics.alerts`, over loopback, so they still get
-out when nginx, DNS or the tunnel is what broke. They're published
-as `stratus_alerts`, an account that may only write to that topic.
+working again) to ntfy over loopback, so they still get out when
+nginx, DNS or the tunnel is what broke: each to `topics.alerts`,
+and to its app's topic (`alerts.routes`) or else `topics.host`.
+They're published as `stratus_alerts`, an account that may only
+write to those topics.
 
 - Type: boolean
 - Default: `true`
+
+### `alerts.routes`
+
+Alerts that belong to an app, each also sent to the app's own
+topic instead of `topics.host`, so someone can follow only that
+app, or be given only its topic. Each stratus app adds its own
+(`gitea`, `ntfy`, `monitoring`), and stratus adds `authentik`.
+
+- Type: attribute set of (submodule)
+- Default: `{ }`
+- Example:
+
+  ```nix
+  {
+    # Gitea's alerts to a topic of another name.
+    gitea.topic = "git-alerts";
+    # A service of yours, with a topic of its own.
+    wiki.units = [ "wiki.service" ];
+  }
+  ```
+
+### `alerts.routes.<name>.topic`
+
+Topic this app's alerts go to.
+
+- Type: string matching the pattern [-_A-Za-z0-9]{1,64}
+- Default: `"alerts-<name>"`
+
+### `alerts.routes.<name>.units`
+
+Units whose failures are this app's, by name; `*`
+matches any characters. They're watched when
+services.firn.alerts watches them.
+
+- Type: list of string
+- Default: `[ ]`
+- Example:
+
+  ```nix
+  [
+    "wiki.service"
+    "wiki-*"
+  ]
+  ```
+
+### `alerts.routes.<name>.watch`
+
+Monitoring's entries (services.stratus.monitoring.watch)
+whose alerts are this app's.
+
+- Type: list of string
+- Default: `[ ]`
 
 ### `alerts.tokenFile`
 
@@ -80,11 +134,22 @@ directly either way.
 
 ### `topics.alerts`
 
-Topic the host's alerts go to (services.firn.alerts). Renaming it
-moves everyone's access with it; subscribe to the new name.
+Every alert: the host's (services.firn.alerts) and monitoring's.
+Subscribe to it for everything. Renaming it moves everyone's
+access with it; subscribe to the new name.
 
 - Type: string matching the pattern [-_A-Za-z0-9]{1,64}
 - Default: `"alerts"`
+
+### `topics.host`
+
+The alerts no app claims (`alerts.routes`): the host and its
+foundation (web, DNS, tunnel, certificates), its disks, and the
+units you add. With each app's topic, every alert is on exactly
+one of them, besides `topics.alerts`.
+
+- Type: string matching the pattern [-_A-Za-z0-9]{1,64}
+- Default: `"alerts-host"`
 
 ### `users`
 

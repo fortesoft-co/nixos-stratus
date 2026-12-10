@@ -11,6 +11,8 @@ let
   stratus = config.services.stratus;
   inherit (import ../../lib/types.nix { inherit lib; }) secretPath;
 
+  topic = types.strMatching "[-_A-Za-z0-9]{1,64}";
+
   permission = types.enum [
     "read-write"
     "read-only"
@@ -51,13 +53,27 @@ in
       description = "Loopback port ntfy serves its metrics on, with monitoring on.";
     };
 
-    topics.alerts = mkOption {
-      type = types.strMatching "[-_A-Za-z0-9]{1,64}";
-      default = "alerts";
-      description = ''
-        Topic the host's alerts go to (services.firn.alerts). Renaming it
-        moves everyone's access with it; subscribe to the new name.
-      '';
+    topics = {
+      alerts = mkOption {
+        type = topic;
+        default = "alerts";
+        description = ''
+          Every alert: the host's (services.firn.alerts) and monitoring's.
+          Subscribe to it for everything. Renaming it moves everyone's
+          access with it; subscribe to the new name.
+        '';
+      };
+
+      host = mkOption {
+        type = topic;
+        default = "alerts-host";
+        description = ''
+          The alerts no app claims (`alerts.routes`): the host and its
+          foundation (web, DNS, tunnel, certificates), its disks, and the
+          units you add. With each app's topic, every alert is on exactly
+          one of them, besides `topics.alerts`.
+        '';
+      };
     };
 
     alerts = {
@@ -66,9 +82,11 @@ in
         default = true;
         description = ''
           Send the host's alerts (services.firn.alerts: a unit failing, and
-          working again) to `topics.alerts`, over loopback, so they still get
-          out when nginx, DNS or the tunnel is what broke. They're published
-          as `stratus_alerts`, an account that may only write to that topic.
+          working again) to ntfy over loopback, so they still get out when
+          nginx, DNS or the tunnel is what broke: each to `topics.alerts`,
+          and to its app's topic (`alerts.routes`) or else `topics.host`.
+          They're published as `stratus_alerts`, an account that may only
+          write to those topics.
         '';
       };
 
@@ -85,11 +103,60 @@ in
         '';
       };
 
-      extraTopics = mkOption {
-        type = types.listOf types.str;
-        default = [ ];
-        internal = true;
-        description = "More topics `stratus_alerts` may publish to, added by the modules that send there.";
+      routes = mkOption {
+        default = { };
+        example = literalExpression ''
+          {
+            # Gitea's alerts to a topic of another name.
+            gitea.topic = "git-alerts";
+            # A service of yours, with a topic of its own.
+            wiki.units = [ "wiki.service" ];
+          }
+        '';
+        description = ''
+          Alerts that belong to an app, each also sent to the app's own
+          topic instead of `topics.host`, so someone can follow only that
+          app, or be given only its topic. Each stratus app adds its own
+          (`gitea`, `ntfy`, `monitoring`), and stratus adds `authentik`.
+        '';
+        type = types.attrsOf (
+          types.submodule (
+            { name, ... }:
+            {
+              options = {
+                topic = mkOption {
+                  type = topic;
+                  default = "alerts-${name}";
+                  defaultText = literalExpression ''"alerts-<name>"'';
+                  description = "Topic this app's alerts go to.";
+                };
+
+                units = mkOption {
+                  type = types.listOf types.str;
+                  default = [ ];
+                  example = [
+                    "wiki.service"
+                    "wiki-*"
+                  ];
+                  description = ''
+                    Units whose failures are this app's, by name; `*`
+                    matches any characters. They're watched when
+                    services.firn.alerts watches them.
+                  '';
+                };
+
+                watch = mkOption {
+                  type = types.listOf types.str;
+                  default = [ ];
+                  description = ''
+                    Monitoring's entries (services.stratus.monitoring.watch)
+                    whose alerts are this app's.
+                  '';
+                };
+              };
+            }
+          )
+        );
       };
 
       writeBridgeAuth = mkOption {

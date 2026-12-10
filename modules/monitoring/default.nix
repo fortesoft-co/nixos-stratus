@@ -23,9 +23,11 @@ let
 
   watched = filterAttrs (_: w: w.enable) cfg.watch;
 
+  # Each rule says which entry it's from (label `watch`), so its alerts
+  # find that entry's topic.
   ruleGroups = mapAttrsToList (name: w: {
     inherit name;
-    inherit (w) rules;
+    rules = map (r: r // { labels = (r.labels or { }) // { watch = name; }; }) w.rules;
   }) (filterAttrs (_: w: w.rules != [ ]) watched);
   rulesFile = pkgs.writeText "stratus-rules.json" (builtins.toJSON { groups = ruleGroups; });
 
@@ -58,6 +60,29 @@ let
 
   ntfyOn = cfg.ntfy.enable;
   bridgeAuth = "/run/stratus-monitoring-ntfy/auth.yml";
+
+  # Each alert reaches the bridge twice, through two receivers: once for
+  # the topic with every alert, once for its own (its entry's app, or the
+  # host's). The bridge picks the topic by receiver and `watch` label.
+  routedWatch = concatLists (
+    mapAttrsToList (_: r: map (w: { inherit w; inherit (r) topic; }) r.watch) ntfy.alerts.routes
+  );
+  topic =
+    let
+      own = foldr (
+        x: rest: ''labels.watch == "${x.w}" ? "${x.topic}" : (${rest})''
+      ) ''"${ntfy.topics.host}"'' routedWatch;
+    in
+    ''payload.receiver == "ntfy-all" ? "${ntfy.topics.alerts}" : (${own})'';
+  receiver = name: {
+    inherit name;
+    webhook_configs = [
+      {
+        url = "http://127.0.0.1:${toString cfg.ports.bridge}/hook";
+        send_resolved = true;
+      }
+    ];
+  };
 
   # The ntfy priority of an alert, from its severity (alertmanager-ntfy's
   # expression language, gval).
@@ -136,7 +161,7 @@ in
           extraFlags = [ "--cluster.listen-address=" ];
           configuration = stratusDefault {
             route = {
-              receiver = if ntfyOn then "ntfy" else "none";
+              receiver = if ntfyOn then "ntfy-own" else "none";
               group_by = [
                 "alertname"
                 "instance"
@@ -144,23 +169,26 @@ in
               group_wait = "30s";
               group_interval = "5m";
               repeat_interval = "12h";
+            }
+            // optionalAttrs ntfyOn {
+              # Every alert to the topic with all of them, then on to its own
+              # (a matching child route takes over from the root's receiver).
+              routes = [
+                {
+                  receiver = "ntfy-all";
+                  continue = true;
+                }
+                { receiver = "ntfy-own"; }
+              ];
             };
-            receivers = [
-              (
-                if ntfyOn then
-                  {
-                    name = "ntfy";
-                    webhook_configs = [
-                      {
-                        url = "http://127.0.0.1:${toString cfg.ports.bridge}/hook";
-                        send_resolved = true;
-                      }
-                    ];
-                  }
-                else
-                  { name = "none"; }
-              )
-            ];
+            receivers =
+              if ntfyOn then
+                [
+                  (receiver "ntfy-all")
+                  (receiver "ntfy-own")
+                ]
+              else
+                [ { name = "none"; } ];
           };
         };
       };
@@ -314,8 +342,17 @@ in
         extraLocations."= /metrics".extraConfig = "return 404;";
       };
 
-      # firn's alerts watch monitoring's own units: if monitoring is down,
-      # that still gets out.
+      # Its own alerts: its units (watched by firn's alerts, so if
+      # monitoring is down, that still gets out) and its own entry.
+      services.stratus.ntfy.alerts.routes.monitoring = {
+        units = [
+          "prometheus*"
+          "alertmanager*"
+          "grafana.service"
+          "stratus-monitoring-*"
+        ];
+        watch = [ "monitoring" ];
+      };
       services.firn.alerts.units = [
         "prometheus.service"
         "alertmanager.service"
@@ -329,7 +366,6 @@ in
 
     # ── Alerts to ntfy ───────────────────────────────────────────────────
     (mkIf ntfyOn {
-      services.stratus.ntfy.alerts.extraTopics = [ cfg.ntfy.topic ];
 
       services.prometheus.alertmanager-ntfy = {
         enable = true;
@@ -338,8 +374,7 @@ in
           ntfy = {
             baseurl = "http://127.0.0.1:${toString ntfy.port}";
             notification = {
-              inherit (cfg.ntfy) topic;
-              inherit priority;
+              inherit topic priority;
               templates.title = ''
                 {{ if eq .Status "resolved" }}Resolved: {{ end }}{{ index .Annotations "summary" }}
               '';
