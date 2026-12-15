@@ -38,6 +38,7 @@
         gitea = app "gitea" ./modules/gitea;
         ntfy = app "ntfy" ./modules/ntfy;
         monitoring = app "monitoring" ./modules/monitoring;
+        backups = app "backups" ./modules/backups;
         default = {
           key = "nixos-stratus/default";
           imports = [
@@ -45,6 +46,7 @@
             self.nixosModules.gitea
             self.nixosModules.ntfy
             self.nixosModules.monitoring
+            self.nixosModules.backups
           ];
         };
       };
@@ -84,6 +86,7 @@
           gitea = import ./tests/gitea.nix { inherit pkgs self; };
           ntfy = import ./tests/ntfy.nix { inherit pkgs self; };
           monitoring = import ./tests/monitoring.nix { inherit pkgs self; };
+          backups = import ./tests/backups.nix { inherit pkgs self; };
         };
     };
 }

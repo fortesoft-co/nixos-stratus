@@ -18,6 +18,7 @@ let
         self.nixosModules.gitea
         self.nixosModules.ntfy
         self.nixosModules.monitoring
+        self.nixosModules.backups
         self.nixosModules.foundation
       ];
     }).options.services.stratus;

@@ -21,5 +21,11 @@
     services.firn.tunnelConfig.cloudflare.dnsTokenFile = "/run/secrets/cloudflare";
     services.stratus.ntfy.enable = true;
     services.stratus.monitoring.enable = true;
+    services.stratus.backups = {
+      enable = true;
+      recoveryKeyFile = "/run/secrets/backup-recovery";
+      destinations.usb.repository = "/mnt/backup/restic";
+      items.documents.paths = [ "/srv/documents" ];
+    };
   };
 }
