@@ -12,7 +12,7 @@ let
   cfg = config.services.stratus.backups;
   inherit (import ../../../lib/types.nix { inherit lib; }) secretPath;
 
-  name = types.strMatching "[a-z0-9][a-z0-9-]*" // {
+  nameType = types.strMatching "[a-z0-9][a-z0-9-]*" // {
     description = "name (lowercase letters, digits and -)";
   };
   duration = types.strMatching "[0-9]+[ymwdh]([0-9]+[ymwdh])*" // {
@@ -36,10 +36,18 @@ let
     in
     if points == [ ] then null else last (sort (a: b: stringLength a < stringLength b) points);
 
-  retentionOptions = {
+  tierType = types.enum [
+    "critical"
+    "standard"
+    "bulk"
+  ];
+
+  # Off the host, the defaults keep more for longer.
+  retentionOptions = offsite: {
     within = mkOption {
       type = types.nullOr duration;
-      default = "30d";
+      default = if offsite then "90d" else "30d";
+      defaultText = literalMD ''`"30d"`; off the host `"90d"`'';
       example = "90d";
       description = ''
         Keep every snapshot this recent (restic's `--keep-within`): any
@@ -59,12 +67,14 @@ let
     };
     monthly = mkOption {
       type = types.nullOr types.ints.positive;
-      default = 6;
+      default = if offsite then 12 else 6;
+      defaultText = literalMD "`6`; off the host `12`";
       description = "Also keep the last snapshot of this many months.";
     };
     yearly = mkOption {
       type = types.nullOr types.ints.positive;
-      default = null;
+      default = if offsite then 2 else null;
+      defaultText = literalMD "`null`; off the host `2`";
       description = "Also keep the last snapshot of this many years.";
     };
   };
@@ -135,17 +145,109 @@ in
     repositories = mkOption {
       type = types.attrsOf (
         types.submodule (
-          { name, config, ... }:
+          { config, ... }:
           {
             options = {
               path = mkOption {
-                type = absolute;
+                type = types.nullOr absolute;
+                default = null;
                 example = "/mnt/backup/restic/host";
                 description = ''
                   The repository's folder, on a local disk. Made
                   when missing, but never on a disk that isn't mounted,
                   and never in a folder that has other things in it.
+                  Set this or `url`.
                 '';
+              };
+
+              url = mkOption {
+                type = types.nullOr types.str;
+                default = null;
+                example = "rest:https://backups.example.com/host";
+                description = ''
+                  A repository elsewhere, in restic's form:
+                  `rest:https://…`, `sftp:user@host:/path`,
+                  `s3:https://…/bucket/path`, `b2:bucket:path`,
+                  `rclone:remote:path`. Created when missing. Set this or
+                  `path`.
+                '';
+              };
+
+              environmentFile = mkOption {
+                type = types.nullOr secretPath;
+                default = null;
+                example = "/run/secrets/backup-offsite.env";
+                description = ''
+                  File of `KEY=value` lines handed to restic for this
+                  repository only: the credentials of a remote one
+                  (`AWS_ACCESS_KEY_ID`, `B2_ACCOUNT_KEY`,
+                  `RESTIC_REST_USERNAME`, …).
+                '';
+              };
+
+              offsite = mkOption {
+                type = types.bool;
+                default = config.url != null;
+                defaultText = literalMD "`true` with a `url`";
+                description = ''
+                  Whether the repository is off the host. Off the host,
+                  the defaults change: only `critical` items, append-only,
+                  longer retention, a monthly prune.
+                '';
+              };
+
+              tiers = mkOption {
+                type = types.either (types.enum [ "all" ]) (types.listOf tierType);
+                default = if config.offsite then [ "critical" ] else "all";
+                defaultText = literalMD ''`"all"`; off the host `[ "critical" ]`'';
+                example = [
+                  "critical"
+                  "standard"
+                ];
+                description = ''
+                  The tiers of items it takes: an item goes to every
+                  repository taking its tier, unless it lists its own
+                  `repositories`; a copy takes only these tiers' snapshots.
+                '';
+              };
+
+              copyFrom = mkOption {
+                type = types.nullOr nameType;
+                default = null;
+                example = "usb";
+                description = ''
+                  Make this repository a copy of a local one: instead of
+                  items backing up to it, the snapshots of its tiers are
+                  copied from that repository (`restic copy`) on
+                  `copy.schedule`. Items are backed up (and their prepare
+                  steps run) once; the copy sends only what's new.
+                '';
+              };
+
+              copy.schedule = mkOption {
+                type = types.str;
+                default = "*-*-* 04:00:00";
+                description = "When the copy runs (systemd calendar), with `copyFrom`.";
+              };
+
+              appendOnly = mkOption {
+                type = types.bool;
+                default = config.offsite;
+                defaultText = literalMD "`offsite`";
+                description = ''
+                  The host only adds to this repository: no forgetting or
+                  pruning from here. Pruning is then up to whoever runs
+                  the far end. Making the far end refuse deletions is the
+                  far end's setting (rest-server's `--append-only`, a key
+                  without delete rights, object lock).
+                '';
+              };
+
+              limitUpload = mkOption {
+                type = types.nullOr types.ints.positive;
+                default = null;
+                example = 2048;
+                description = "Upload cap to the repository, in KiB/s (restic's `--limit-upload`).";
               };
 
               passwordFile = mkOption {
@@ -159,7 +261,7 @@ in
 
               mountPoint = mkOption {
                 type = types.nullOr types.str;
-                default = mountOf config.path;
+                default = if config.path != null then mountOf config.path else null;
                 defaultText = literalMD "the `fileSystems` mount point `path` is under, if any";
                 description = ''
                   Where the repository's disk is mounted. Nothing touches
@@ -168,19 +270,32 @@ in
                   written under its mount point. Set it for disks
                   `fileSystems` doesn't know (a ZFS dataset with its own
                   mountpoint). null = the repository is on the root
-                  filesystem.
+                  filesystem, or remote.
                 '';
               };
 
-              retention = retentionOptions;
+              retention = retentionOptions config.offsite;
 
               prune = {
                 schedule = mkOption {
                   type = types.str;
-                  default = "Sun *-*-* 05:00:00";
+                  default = if config.offsite then "*-*-01 05:00:00" else "Sun *-*-* 05:00:00";
+                  defaultText = literalMD "Sundays 05:00; off the host, the 1st of the month";
                   description = ''
                     When old snapshots are forgotten by `retention` and
-                    their data pruned (systemd calendar).
+                    their data pruned (systemd calendar). Never with
+                    `appendOnly`.
+                  '';
+                };
+                maxUnused = mkOption {
+                  type = types.nullOr types.str;
+                  default = if config.offsite then "10%" else null;
+                  defaultText = literalMD "`null`; off the host `\"10%\"`";
+                  description = ''
+                    Unused space a prune may leave instead of rewriting
+                    data to reclaim it (restic's `--max-unused`): rewriting
+                    costs traffic, and on paid storage, money. null =
+                    restic's own default.
                   '';
                 };
               };
@@ -214,143 +329,158 @@ in
 
     items = mkOption {
       type = types.attrsOf (
-        types.submodule {
-          options = {
-            enable = mkOption {
-              type = types.bool;
-              default = true;
-              description = ''
-                Whether the item is backed up. `false` keeps it declared
-                but leaves it out: no unit, not in any job, not restorable
-                by `backup-restore`.
-              '';
-            };
+        types.submodule (
+          { config, ... }:
+          {
+            options = {
+              enable = mkOption {
+                type = types.bool;
+                default = true;
+                description = ''
+                  Whether the item is backed up. `false` keeps it declared
+                  but leaves it out: no unit, not in any job, not restorable
+                  by `backup-restore`.
+                '';
+              };
 
-            paths = mkOption {
-              type = types.listOf absolute;
-              default = [ ];
-              example = [ "/srv/documents" ];
-              description = "Folders and files backed up.";
-            };
+              paths = mkOption {
+                type = types.listOf absolute;
+                default = [ ];
+                example = [ "/srv/documents" ];
+                description = "Folders and files backed up.";
+              };
 
-            prepare = mkOption {
-              type = types.lines;
-              default = "";
-              example = "pg_dump -Fc mydb >\"$BACKUP_STAGING/mydb.dump\"";
-              description = ''
-                Shell run before each backup, as root, to make something
-                safe to copy (a database dump). It writes into
-                `$BACKUP_STAGING`, emptied before each run and backed up
-                with the item. A failing prepare fails the item.
-              '';
-            };
+              prepare = mkOption {
+                type = types.lines;
+                default = "";
+                example = "pg_dump -Fc mydb >\"$BACKUP_STAGING/mydb.dump\"";
+                description = ''
+                  Shell run before each backup, as root, to make something
+                  safe to copy (a database dump). It writes into
+                  `$BACKUP_STAGING`, emptied before each run and backed up
+                  with the item. A failing prepare fails the item.
+                '';
+              };
 
-            tier = mkOption {
-              type = types.enum [
-                "critical"
-                "standard"
-                "bulk"
-              ];
-              default = "standard";
-              description = ''
-                How much it matters: `critical` (databases, secrets,
-                documents), `standard` (data you'd miss), `bulk` (big,
-                rebuildable libraries). Repositories off the host take
-                only some tiers.
-              '';
-            };
+              tier = mkOption {
+                type = tierType;
+                default = "standard";
+                description = ''
+                  How much it matters: `critical` (databases, secrets,
+                  documents), `standard` (data you'd miss), `bulk` (big,
+                  rebuildable libraries). Repositories off the host take
+                  only some tiers.
+                '';
+              };
 
-            exclude = mkOption {
-              type = types.listOf types.str;
-              default = [ ];
-              example = [
-                ".sync"
-                "*.tmp"
-              ];
-              description = "Patterns left out (restic's `--exclude`).";
-            };
+              exclude = mkOption {
+                type = types.listOf types.str;
+                default = [ ];
+                example = [
+                  ".sync"
+                  "*.tmp"
+                ];
+                description = "Patterns left out (restic's `--exclude`).";
+              };
 
-            include = mkOption {
-              type = types.listOf types.str;
-              default = [ ];
-              example = [
-                "*.als"
-                "*.flp"
-              ];
-              description = ''
-                When set, only files matching one of these patterns (by
-                name, case-insensitive, or by path relative to their
-                folder in `paths`) are backed up. `exclude` and the other
-                filters still apply.
-              '';
-            };
+              include = mkOption {
+                type = types.listOf types.str;
+                default = [ ];
+                example = [
+                  "*.als"
+                  "*.flp"
+                ];
+                description = ''
+                  When set, only files matching one of these patterns (by
+                  name, case-insensitive, or by path relative to their
+                  folder in `paths`) are backed up. `exclude` and the other
+                  filters still apply.
+                '';
+              };
 
-            maxFileSize = mkOption {
-              type = types.nullOr size;
-              default = null;
-              example = "50M";
-              description = "Files larger than this are left out (restic's `--exclude-larger-than`).";
-            };
+              maxFileSize = mkOption {
+                type = types.nullOr size;
+                default = null;
+                example = "50M";
+                description = "Files larger than this are left out (restic's `--exclude-larger-than`).";
+              };
 
-            excludeIfPresent = mkOption {
-              type = types.listOf types.str;
-              default = [ ];
-              example = [ ".nobackup" ];
-              description = ''
-                Folders containing a file of this name are left out (the
-                marker file itself is kept, as restic does).
-              '';
-            };
+              excludeIfPresent = mkOption {
+                type = types.listOf types.str;
+                default = [ ];
+                example = [ ".nobackup" ];
+                description = ''
+                  Folders containing a file of this name are left out (the
+                  marker file itself is kept, as restic does).
+                '';
+              };
 
-            restore = mkOption {
-              type = types.lines;
-              default = "";
-              example = "pg_restore --clean -d mydb \"$BACKUP_STAGING/mydb.dump\"";
-              description = ''
-                Shell run by `backup-restore` after the item's files are
-                back, as root, with its units stopped: the reverse of
-                `prepare`. `$BACKUP_STAGING` is the restored output of
-                `prepare` (the dump to load).
-              '';
-            };
+              restore = mkOption {
+                type = types.lines;
+                default = "";
+                example = "pg_restore --clean -d mydb \"$BACKUP_STAGING/mydb.dump\"";
+                description = ''
+                  Shell run by `backup-restore` after the item's files are
+                  back, as root, with its units stopped: the reverse of
+                  `prepare`. `$BACKUP_STAGING` is the restored output of
+                  `prepare` (the dump to load).
+                '';
+              };
 
-            units = mkOption {
-              type = types.listOf types.str;
-              default = [ ];
-              example = [ "myapp.service" ];
-              description = ''
-                Units using the item's data: stopped while `backup-restore`
-                puts it back, started again after.
-              '';
-            };
+              units = mkOption {
+                type = types.listOf types.str;
+                default = [ ];
+                example = [ "myapp.service" ];
+                description = ''
+                  Units using the item's data: stopped while `backup-restore`
+                  puts it back, started again after.
+                '';
+              };
 
-            stopUnits = mkOption {
-              type = types.listOf types.str;
-              default = [ ];
-              description = ''
-                Units stopped while the item is backed up and started
-                again after: the last resort, for data with no safe way to
-                copy it while running.
-              '';
-            };
+              stopUnits = mkOption {
+                type = types.listOf types.str;
+                default = [ ];
+                description = ''
+                  Units stopped while the item is backed up and started
+                  again after: the last resort, for data with no safe way to
+                  copy it while running.
+                '';
+              };
 
-            repositories = mkOption {
-              type = types.listOf name;
-              default = attrNames cfg.repositories;
-              defaultText = literalMD "every repository";
-              description = ''
-                Repositories the item is backed up to. A failure at one
-                doesn't stop the others.
-              '';
-            };
+              repositories = mkOption {
+                type = types.listOf nameType;
+                default = attrNames (
+                  filterAttrs (
+                    _: r: r.copyFrom == null && (r.tiers == "all" || elem config.tier r.tiers)
+                  ) cfg.repositories
+                );
+                defaultText = literalMD "every repository taking its tier, copies aside";
+                description = ''
+                  Repositories the item is backed up to. A failure at one
+                  doesn't stop the others. Copies (`copyFrom`) get it from
+                  the repository they copy.
+                '';
+              };
 
-            job = mkOption {
-              type = name;
-              default = "nightly";
-              description = "The job whose schedule runs this item.";
+              inventory = mkOption {
+                type = types.bool;
+                default = false;
+                description = ''
+                  After each backup, also keep a listing of the item's files
+                  (path, size, modified), tagged `critical`: where the item
+                  itself isn't copied (a big library off the host), you still
+                  know what was there.
+                '';
+              };
+
+              job = mkOption {
+                type = nameType;
+                default = "nightly";
+                description = "The job whose schedule runs this item.";
+              };
             };
-          };
-        }
+          }
+        )
       );
       default = { };
       description = ''

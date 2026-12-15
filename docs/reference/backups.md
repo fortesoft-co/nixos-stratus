@@ -7,7 +7,7 @@ Every option under `services.stratus.backups`, grouped by the file that declares
 | File | Options | Units and commands |
 |---|---|---|
 | [generic](#generic) | 0 | 15 |
-| [generic/options](#genericoptions) | 37 | 0 |
+| [generic/options](#genericoptions) | 47 | 0 |
 
 ## generic
 
@@ -95,6 +95,16 @@ filters still apply.
   ]
   ```
 
+### `items.<name>.inventory`
+
+After each backup, also keep a listing of the item's files
+(path, size, modified), tagged `critical`: where the item
+itself isn't copied (a big library off the host), you still
+know what was there.
+
+- Type: boolean
+- Default: `false`
+
 ### `items.<name>.job`
 
 The job whose schedule runs this item.
@@ -138,10 +148,11 @@ with the item. A failing prepare fails the item.
 ### `items.<name>.repositories`
 
 Repositories the item is backed up to. A failure at one
-doesn't stop the others.
+doesn't stop the others. Copies (`copyFrom`) get it from
+the repository they copy.
 
 - Type: list of name (lowercase letters, digits and -)
-- Default: `every repository`
+- Default: `every repository taking its tier, copies aside`
 
 ### `items.<name>.restore`
 
@@ -267,6 +278,17 @@ missing, pruned and checked on its own schedule.
 - Type: attribute set of (submodule)
 - Default: `{ }`
 
+### `repositories.<name>.appendOnly`
+
+The host only adds to this repository: no forgetting or
+pruning from here. Pruning is then up to whoever runs
+the far end. Making the far end refuse deletions is the
+far end's setting (rest-server's `--append-only`, a key
+without delete rights, object lock).
+
+- Type: boolean
+- Default: ```offsite```
+
 ### `repositories.<name>.check.readDataSubset`
 
 Share of the stored data read back at each check
@@ -283,6 +305,44 @@ When the repository is checked (systemd calendar).
 - Type: string
 - Default: `"*-*-08 06:00:00"`
 
+### `repositories.<name>.copy.schedule`
+
+When the copy runs (systemd calendar), with `copyFrom`.
+
+- Type: string
+- Default: `"*-*-* 04:00:00"`
+
+### `repositories.<name>.copyFrom`
+
+Make this repository a copy of a local one: instead of
+items backing up to it, the snapshots of its tiers are
+copied from that repository (`restic copy`) on
+`copy.schedule`. Items are backed up (and their prepare
+steps run) once; the copy sends only what's new.
+
+- Type: null or name (lowercase letters, digits and -)
+- Default: `null`
+- Example: `"usb"`
+
+### `repositories.<name>.environmentFile`
+
+File of `KEY=value` lines handed to restic for this
+repository only: the credentials of a remote one
+(`AWS_ACCESS_KEY_ID`, `B2_ACCOUNT_KEY`,
+`RESTIC_REST_USERNAME`, …).
+
+- Type: null or absolute path to a runtime secret file (a string, outside the Nix store)
+- Default: `null`
+- Example: `"/run/secrets/backup-offsite.env"`
+
+### `repositories.<name>.limitUpload`
+
+Upload cap to the repository, in KiB/s (restic's `--limit-upload`).
+
+- Type: null or (positive integer, meaning >0)
+- Default: `null`
+- Example: `2048`
+
 ### `repositories.<name>.mountPoint`
 
 Where the repository's disk is mounted. Nothing touches
@@ -291,10 +351,19 @@ failed to mount never gets a new, empty repository
 written under its mount point. Set it for disks
 `fileSystems` doesn't know (a ZFS dataset with its own
 mountpoint). null = the repository is on the root
-filesystem.
+filesystem, or remote.
 
 - Type: null or string
 - Default: ``the `fileSystems` mount point `path` is under, if any``
+
+### `repositories.<name>.offsite`
+
+Whether the repository is off the host. Off the host,
+the defaults change: only `critical` items, append-only,
+longer retention, a monthly prune.
+
+- Type: boolean
+- Default: ```true` with a `url```
 
 ### `repositories.<name>.passwordFile`
 
@@ -309,17 +378,30 @@ it in `keysDir` when the repository is created.
 The repository's folder, on a local disk. Made
 when missing, but never on a disk that isn't mounted,
 and never in a folder that has other things in it.
+Set this or `url`.
 
-- Type: absolute path
+- Type: null or absolute path
+- Default: `null`
 - Example: `"/mnt/backup/restic/host"`
+
+### `repositories.<name>.prune.maxUnused`
+
+Unused space a prune may leave instead of rewriting
+data to reclaim it (restic's `--max-unused`): rewriting
+costs traffic, and on paid storage, money. null =
+restic's own default.
+
+- Type: null or string
+- Default: ```null`; off the host `"10%"```
 
 ### `repositories.<name>.prune.schedule`
 
 When old snapshots are forgotten by `retention` and
-their data pruned (systemd calendar).
+their data pruned (systemd calendar). Never with
+`appendOnly`.
 
 - Type: string
-- Default: `"Sun *-*-* 05:00:00"`
+- Default: `Sundays 05:00; off the host, the 1st of the month`
 
 ### `repositories.<name>.retention.daily`
 
@@ -333,7 +415,7 @@ Also keep the last snapshot of this many days.
 Also keep the last snapshot of this many months.
 
 - Type: null or (positive integer, meaning >0)
-- Default: `6`
+- Default: ```6`; off the host `12```
 
 ### `repositories.<name>.retention.weekly`
 
@@ -349,7 +431,7 @@ version of a file, deleted or changed, stays restorable at least
 this long. null = no such rule.
 
 - Type: null or duration, such as 90d or 1y6m
-- Default: `"30d"`
+- Default: ```"30d"`; off the host `"90d"```
 - Example: `"90d"`
 
 ### `repositories.<name>.retention.yearly`
@@ -357,7 +439,36 @@ this long. null = no such rule.
 Also keep the last snapshot of this many years.
 
 - Type: null or (positive integer, meaning >0)
+- Default: ```null`; off the host `2```
+
+### `repositories.<name>.tiers`
+
+The tiers of items it takes: an item goes to every
+repository taking its tier, unless it lists its own
+`repositories`; a copy takes only these tiers' snapshots.
+
+- Type: value "all" (singular enum) or list of (one of "critical", "standard", "bulk")
+- Default: ```"all"`; off the host `[ "critical" ]```
+- Example:
+
+  ```nix
+  [
+    "critical"
+    "standard"
+  ]
+  ```
+
+### `repositories.<name>.url`
+
+A repository elsewhere, in restic's form:
+`rest:https://…`, `sftp:user@host:/path`,
+`s3:https://…/bucket/path`, `b2:bucket:path`,
+`rclone:remote:path`. Created when missing. Set this or
+`path`.
+
+- Type: null or string
 - Default: `null`
+- Example: `"rest:https://backups.example.com/host"`
 
 ### `safetyBackupRetention`
 

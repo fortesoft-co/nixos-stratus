@@ -93,7 +93,9 @@ An item is what's backed up together, in one snapshot:
 - **`units`**: units using the item's data, stopped while it's restored.
 - **`stopUnits`**: units stopped during the backup and started after. The last
   resort, for data with no safe way to copy it while running.
-- **`repositories`**: where it goes, every repository by default.
+- **`repositories`**: where it goes: by default, every repository taking its
+  tier (copies aside).
+- **`inventory`**: also keep a listing of its files, tagged `critical`.
 - **`job`**: which schedule runs it, `nightly` by default.
 
 A filtered selection is its own item. Two items over the same folder, one
@@ -116,9 +118,12 @@ items.projects = {
 ## Repositories
 
 A repository is where an item's snapshots are kept, and where they're
-restored from: a restic repository in a folder on a local disk (`path`). Each
-has its own password: a file you give (`passwordFile`), or one made for it in `keysDir`
-when the repository is created, root-only, and never replaced.
+restored from: a restic repository in a folder on a local disk (`path`), or
+anywhere restic reaches (`url`): a REST server, SFTP, S3-compatible storage,
+B2, or any rclone remote. A remote one's credentials go in `environmentFile`
+(`KEY=value` lines, handed to restic for that repository alone). Each has its
+own password: a file you give (`passwordFile`), or one made for it in
+`keysDir` when the repository is created, root-only, and never replaced.
 
 - **Nothing touches a repository whose disk isn't mounted.** The disk is
   found from `fileSystems` (`mountPoint`); set it for one `fileSystems`
@@ -135,13 +140,76 @@ when the repository is created, root-only, and never replaced.
 - **Old snapshots are forgotten by `retention`**, per item: every snapshot of
   the last `within` (30 days), and the last of each of `monthly` months (6),
   with `daily`, `weekly` and `yearly` available. Then the unused data is
-  pruned, weekly (`prune.schedule`).
+  pruned, weekly (`prune.schedule`). An `appendOnly` repository is never
+  forgotten or pruned from the host.
 - **The repository is checked** monthly (`check.schedule`), reading back 5%
   of its data each time (`check.readDataSubset`), so corruption is found
   over the months.
 
 An item backed up to several repositories goes to each in turn; one failing
 doesn't stop the others, and the item fails, naming which.
+
+**Tiers.** Each repository takes items by tier (`tiers`, `"all"` or a list).
+An item goes to every repository taking its tier, unless it lists its own
+`repositories`. Opting in is always on the repository's side: an item never
+sends itself off the host.
+
+## Off the host
+
+A copy of the backups somewhere else is what survives a fire, a theft or a
+failed disk controller. There's a warning while no repository is off the
+host. `offsite` (on by default for a `url`) changes a repository's defaults:
+
+| | On the host | Off the host |
+|---|---|---|
+| `tiers` | `"all"` | `[ "critical" ]` |
+| `appendOnly` | `false` | `true` |
+| `retention` | 30 days, 6 monthly | 90 days, 12 monthly, 2 yearly |
+| `prune.schedule` | Sundays | the 1st of the month |
+| `prune.maxUnused` | restic's | `"10%"` |
+
+**Back up once, then copy.** With `copyFrom`, a repository is a copy of a
+local one: items back up (and run their prepare steps) once, locally, and
+`backups-copy-<name>` copies the snapshots of the copy's tiers on its own
+schedule (`copy.schedule`, 04:00). Only what's new is sent; the copy is
+created with the local repository's chunking, so data deduplicates there as
+it does here. A safety backup from a restore stays where it was taken.
+
+```nix
+repositories = {
+  usb.path = "/mnt/backup/restic";
+  offsite = {
+    url = "rest:https://backups.example.com/host/";
+    environmentFile = "/run/secrets/backup-offsite.env";
+    copyFrom = "usb";
+    limitUpload = 2048;
+  };
+};
+```
+
+**Append-only.** `appendOnly` means the host only adds: nothing is forgotten
+or pruned from here, so a compromised host can't delete the history. Making
+the far end refuse deletions is the far end's setting: rest-server's
+`--append-only`, a storage key without delete rights, or object lock.
+Pruning is then up to whoever runs the far end (or set `appendOnly = false`
+and the host prunes it monthly, leaving up to 10% unused rather than
+rewriting data, which costs traffic).
+
+**The first upload** can be large: `limitUpload` caps it (KiB/s), and only
+`critical` items go off the host unless the repository takes more.
+
+**Inventories.** A big library you could get again (`bulk`) usually stays
+on the host. With `inventory = true` on its item, each backup also keeps a
+listing of its files (path, size, modified) as a `critical` snapshot of its
+own, which does go off the host: after a disaster, you know what to get
+back.
+
+```
+restic -r … dump latest /music.inventory.jsonl --tag inventory:music
+```
+
+Restoring from a copy is restoring from any repository:
+`backup-restore documents --from offsite`.
 
 ## The recovery secret
 
@@ -243,7 +311,8 @@ a deploy, and a missed night shows as a stale backup in the metrics.
 | `backup-<item>.service` | Backs the item up to its repositories. |
 | `backups-job-<job>.timer`, `.service` | Starts the job's items. |
 | `backups-init-<repository>.service` | Creates and opens the repository, adds the recovery key. Runs at boot. |
-| `backups-prune-<repository>.timer`, `.service` | Forgets by retention, prunes. |
+| `backups-copy-<repository>.timer`, `.service` | Copies snapshots into a copy. |
+| `backups-prune-<repository>.timer`, `.service` | Forgets by retention, prunes. None when `appendOnly`. |
 | `backups-check-<repository>.timer`, `.service` | Checks the repository. |
 
 `journalctl -u backup-documents` is one item's history: each repository's
@@ -263,7 +332,10 @@ exporter's textfile format, per repository:
 | `stratus_backup_duration_seconds` | How long the last successful run took. |
 | `stratus_backup_data_added_bytes` | What it added to the repository. |
 
-Each carries `item`, `tier` and `repository` labels.
+Each carries `item`, `tier` and `repository` labels. Copies write
+`stratus_backup_copy_last_success_timestamp_seconds`,
+`_last_run_timestamp_seconds`, `_last_run_success` and `_duration_seconds`,
+labelled `repository` and `from`.
 
 ## Options
 
@@ -276,15 +348,24 @@ Each carries `item`, `tier` and `repository` labels.
 | `stateDir` | `/var/lib/stratus-backups` | Staging and each item's last results. |
 | `safetyBackupRetention` | `"30d"` | How long a restore's safety backups are kept. |
 | `metricsDir` | `null` | Where results are written as metrics. |
-| `repositories.<name>.path` | required | The repository's folder. |
+| `repositories.<name>.path` | `null` | The repository's folder, on a local disk. |
+| `repositories.<name>.url` | `null` | A repository elsewhere. |
+| `repositories.<name>.environmentFile` | `null` | Its credentials. |
+| `repositories.<name>.offsite` | with a `url` | Off the host: other defaults. |
+| `repositories.<name>.tiers` | `"all"`; off the host `[ "critical" ]` | The tiers it takes. |
+| `repositories.<name>.copyFrom` | `null` | A copy of this local repository. |
+| `repositories.<name>.copy.schedule` | 04:00 daily | When the copy runs. |
+| `repositories.<name>.appendOnly` | `offsite` | Never forgotten or pruned from the host. |
+| `repositories.<name>.limitUpload` | `null` | Upload cap, KiB/s. |
 | `repositories.<name>.passwordFile` | made in `keysDir` | The repository's password. |
 | `repositories.<name>.mountPoint` | from `fileSystems` | Where its disk is mounted. |
-| `repositories.<name>.retention.within` | `"30d"` | Keep every snapshot this recent. |
+| `repositories.<name>.retention.within` | `"30d"`; off the host `"90d"` | Keep every snapshot this recent. |
 | `repositories.<name>.retention.daily` | `null` | Last of this many days. |
 | `repositories.<name>.retention.weekly` | `null` | Last of this many weeks. |
-| `repositories.<name>.retention.monthly` | `6` | Last of this many months. |
-| `repositories.<name>.retention.yearly` | `null` | Last of this many years. |
-| `repositories.<name>.prune.schedule` | Sundays 05:00 | When to forget and prune. |
+| `repositories.<name>.retention.monthly` | `6`; off the host `12` | Last of this many months. |
+| `repositories.<name>.retention.yearly` | `null`; off the host `2` | Last of this many years. |
+| `repositories.<name>.prune.schedule` | Sundays 05:00; off the host the 1st | When to forget and prune. |
+| `repositories.<name>.prune.maxUnused` | `null`; off the host `"10%"` | Unused space a prune may leave. |
 | `repositories.<name>.check.schedule` | the 8th, 06:00 | When to check. |
 | `repositories.<name>.check.readDataSubset` | `"5%"` | Data read back per check. |
 | `items.<name>.enable` | `true` | Whether it's backed up. |
@@ -298,7 +379,8 @@ Each carries `item`, `tier` and `repository` labels.
 | `items.<name>.restore` | `""` | Shell run after a restore, loading `$BACKUP_STAGING`. |
 | `items.<name>.units` | `[ ]` | Stopped while the item is restored. |
 | `items.<name>.stopUnits` | `[ ]` | Stopped during the backup. |
-| `items.<name>.repositories` | every repository | Where it goes. |
+| `items.<name>.repositories` | every repository taking its tier | Where it goes. |
+| `items.<name>.inventory` | `false` | Also keep a listing of its files, `critical`. |
 | `items.<name>.job` | `"nightly"` | Which schedule runs it. |
 | `jobs.<name>.schedule` | 02:00 daily | When it runs. |
 | `jobs.<name>.randomizedDelay` | `"0"` | Random delay per start. |

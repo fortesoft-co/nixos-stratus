@@ -5,7 +5,9 @@
 #   backup-<item>.service            backs one item up to its repositories
 #   backups-job-<job>.{timer,service} starts a job's items, one after another
 #   backups-init-<repo>.service       creates and opens a repository
+#   backups-copy-<repo>.{timer,service}   copies snapshots into a copy
 #   backups-prune-<repo>.{timer,service}  forgets by retention, prunes
+#                                         (none when appendOnly)
 #   backups-check-<repo>.{timer,service}  checks the repository
 #
 # And backup-restore, the command that puts an item back.
@@ -30,13 +32,30 @@ let
 
   repoSpec = name: d: {
     inherit name;
-    inherit (d) mountPoint retention;
-    repository = d.path;
+    inherit (d)
+      mountPoint
+      retention
+      environmentFile
+      limitUpload
+      tiers
+      ;
+    repository = if d.url != null then d.url else d.path;
+    local = d.path != null;
     passwordFile = passwordOf name d;
     generated = d.passwordFile == null;
     recoveryKeyFile = cfg.recoveryKeyFile;
     readDataSubset = d.check.readDataSubset;
+    maxUnused = d.prune.maxUnused;
+    # A copy's source: created first, so the copy shares its chunking.
+    from = if d.copyFrom != null then repoSpec d.copyFrom cfg.repositories.${d.copyFrom} else null;
   };
+
+  copies = filterAttrs (_: d: d.copyFrom != null) cfg.repositories;
+  pruned = filterAttrs (_: d: !d.appendOnly) cfg.repositories;
+  takes = d: tier: d.tiers == "all" || elem tier d.tiers;
+  # The copies an item's snapshots reach: restorable from there too.
+  copiesOf =
+    item: attrNames (filterAttrs (_: d: elem d.copyFrom item.repositories && takes d item.tier) copies);
 
   common = {
     restic = getExe cfg.package;
@@ -45,7 +64,9 @@ let
     preRestoreKeep = cfg.safetyBackupRetention;
   };
 
-  specFile = kind: name: value: pkgs.writeText "backup-${kind}-${name}.json" (builtins.toJSON (common // value));
+  specFile =
+    kind: name: value:
+    pkgs.writeText "backup-${kind}-${name}.json" (builtins.toJSON (common // value));
 
   prepareScript =
     name: item:
@@ -83,10 +104,12 @@ let
       stopUnits
       units
       repositories
+      inventory
       ;
     prepare = prepareScript name item;
     restore = restoreScript name item;
     repos = map (d: repoSpec d cfg.repositories.${d}) item.repositories;
+    copies = map (d: repoSpec d cfg.repositories.${d}) (copiesOf item);
   };
 
   itemSpec = name: item: specFile "item" name { item = itemData name item; };
@@ -104,17 +127,38 @@ let
       pkgs.rsync
       pkgs.systemd
       pkgs.coreutils
-    ];
+    ]
+    ++ remoteTools;
     text = ''exec ${python} -I ${script} restore ${allSpec} "$@"'';
   };
 
-  repoFile = kind: name: d: specFile kind name { repo = repoSpec name d; };
+  repoFile =
+    kind: name: d:
+    specFile kind name { repo = repoSpec name d; };
 
   run = mode: file: "${python} -I ${script} ${mode} ${file}";
 
   # Local repositories an item writes to: waited for, not required, so a
   # repository whose disk is missing fails only itself.
-  repoPaths = item: map (d: cfg.repositories.${d}.path) item.repositories;
+  repoPaths = item: filter (p: p != null) (map (d: d.path) (known item));
+  remote = d: d.url != null;
+  # Lookups by name that tolerate unknown names: those are an assertion's
+  # to report, not an evaluation error.
+  known =
+    item: map (d: cfg.repositories.${d}) (filter (d: cfg.repositories ? ${d}) item.repositories);
+  anyRemote = any remote (attrValues cfg.repositories);
+  # sftp: needs ssh, rclone: rclone.
+  remoteTools =
+    optional anyRemote pkgs.openssh
+    ++ optional (any (d: remote d && hasPrefix "rclone:" d.url) (
+      attrValues cfg.repositories
+    )) pkgs.rclone;
+  network =
+    d:
+    optionalAttrs (remote d) {
+      wants = [ "network-online.target" ];
+      after = [ "network-online.target" ];
+    };
 
   # A job's items in a fixed order (by name), each after the one before.
   itemsOf = job: sort lessThan (attrNames (filterAttrs (_: i: i.job == job) items));
@@ -131,7 +175,8 @@ let
       cfg.package
       pkgs.systemd
       pkgs.coreutils
-    ];
+    ]
+    ++ remoteTools;
     serviceConfig = {
       Type = "oneshot";
       UMask = "0077";
@@ -154,11 +199,21 @@ let
   unknownRepos = unique (
     concatMap (i: filter (d: !(cfg.repositories ? ${d})) i.repositories) (attrValues items)
   );
-  unknownJobs = unique (
-    filter (j: !(cfg.jobs ? ${j})) (map (i: i.job) (attrValues items))
-  );
+  unknownJobs = unique (filter (j: !(cfg.jobs ? ${j})) (map (i: i.job) (attrValues items)));
   noRepos = attrNames (filterAttrs (_: i: i.repositories == [ ]) items);
   noPaths = attrNames (filterAttrs (_: i: i.paths == [ ] && i.prepare == "") items);
+  pathOrUrl = attrNames (filterAttrs (_: d: (d.path == null) == (d.url == null)) cfg.repositories);
+  badCopies = attrNames (
+    filterAttrs (
+      _: d:
+      !(cfg.repositories ? ${d.copyFrom})
+      || cfg.repositories.${d.copyFrom}.path == null
+      || cfg.repositories.${d.copyFrom}.copyFrom != null
+    ) copies
+  );
+  # Items listing a copy, and the copies they list.
+  toCopies = attrNames (filterAttrs (_: i: any (d: copies ? ${d}) i.repositories) items);
+  listedCopies = unique (concatMap (i: filter (d: copies ? ${d}) i.repositories) (attrValues items));
 in
 {
   imports = [ ./options.nix ];
@@ -184,15 +239,32 @@ in
         message = "services.stratus.backups.items: ${concatStringsSep ", " noRepos} go to no repository: declare one in services.stratus.backups.repositories.";
       }
       {
+        assertion = pathOrUrl == [ ];
+        message = "services.stratus.backups.repositories: ${concatStringsSep ", " pathOrUrl}: set either path (a local folder) or url (elsewhere), not both.";
+      }
+      {
+        assertion = badCopies == [ ];
+        message = "services.stratus.backups.repositories: ${concatStringsSep ", " badCopies}: copyFrom names a local repository (with a path) that isn't a copy itself.";
+      }
+      {
+        assertion = toCopies == [ ];
+        message = "services.stratus.backups.items: ${concatStringsSep ", " toCopies} list ${concatStringsSep ", " listedCopies}, which copy another repository: a copy gets its items from the repository it copies.";
+      }
+      {
         assertion = noPaths == [ ];
         message = "services.stratus.backups.items: ${concatStringsSep ", " noPaths} have no paths and no prepare step.";
       }
     ];
 
-    warnings = optional (cfg.recoveryKeyFile == null && cfg.repositories != { }) ''
-      services.stratus.backups.recoveryKeyFile is not set: the repositories open only with
-      passwords kept on this host, so losing the host loses the backups. Set a recovery
-      secret, and keep a copy of it somewhere else.'';
+    warnings =
+      optional (cfg.recoveryKeyFile == null && cfg.repositories != { }) ''
+        services.stratus.backups.recoveryKeyFile is not set: the repositories open only with
+        passwords kept on this host, so losing the host loses the backups. Set a recovery
+        secret, and keep a copy of it somewhere else.''
+      ++ optional (cfg.repositories != { } && !any (d: d.offsite) (attrValues cfg.repositories)) ''
+        services.stratus.backups: no repository is off the host (offsite), so a fire, theft or
+        failed disk controller takes the backups with the data. Add one, even for the
+        critical items only.'';
 
     environment.systemPackages = [
       cfg.package
@@ -208,30 +280,46 @@ in
     systemd.services = mkMerge [
       (mapAttrs' (
         name: d:
-        nameValuePair "backups-init-${name}" (recursiveUpdate serviceDefaults {
-          description = "Create and open the backup repository ${name}";
-          wantedBy = [ "multi-user.target" ];
-          after = [ "local-fs.target" ];
-          unitConfig.RequiresMountsFor = [ d.path ];
-          serviceConfig.RemainAfterExit = true;
-          script = run "init" (repoFile "init" name d);
-          restartTriggers = [ (repoFile "init" name d) ];
-        })
+        nameValuePair "backups-init-${name}" (
+          recursiveUpdate serviceDefaults {
+            description = "Create and open the backup repository ${name}";
+            wantedBy = [ "multi-user.target" ];
+            wants =
+              optionals (remote d) [ "network-online.target" ]
+              ++ optional (d.copyFrom != null) "backups-init-${d.copyFrom}.service";
+            after = [
+              "local-fs.target"
+            ]
+            ++ optionals (remote d) [ "network-online.target" ]
+            ++ optional (d.copyFrom != null) "backups-init-${d.copyFrom}.service";
+            unitConfig.RequiresMountsFor = optional (d.path != null) d.path;
+            serviceConfig.RemainAfterExit = true;
+            script = run "init" (repoFile "init" name d);
+            restartTriggers = [ (repoFile "init" name d) ];
+          }
+        )
       ) cfg.repositories)
 
       (mapAttrs' (
         name: item:
-        nameValuePair "backup-${name}" (recursiveUpdate serviceDefaults {
-          description = "Back up ${name}";
-          wants = map (d: "backups-init-${d}.service") item.repositories;
-          after = map (d: "backups-init-${d}.service") item.repositories ++ previous name item;
-          unitConfig = {
-            RequiresMountsFor = item.paths;
-            WantsMountsFor = repoPaths item;
-          };
-          restartIfChanged = false;
-          script = run "item" (itemSpec name item);
-        })
+        nameValuePair "backup-${name}" (
+          recursiveUpdate serviceDefaults {
+            description = "Back up ${name}";
+            wants =
+              map (d: "backups-init-${d}.service") item.repositories
+              ++ optional (any remote (known item)) "network-online.target";
+            after =
+              map (d: "backups-init-${d}.service") item.repositories
+              ++ optional (any remote (known item)) "network-online.target"
+              ++ previous name item;
+            unitConfig = {
+              RequiresMountsFor = item.paths;
+              WantsMountsFor = repoPaths item;
+            };
+            restartIfChanged = false;
+            script = run "item" (itemSpec name item);
+          }
+        )
       ) items)
 
       (mapAttrs' (
@@ -253,26 +341,57 @@ in
 
       (mapAttrs' (
         name: d:
-        nameValuePair "backups-prune-${name}" (recursiveUpdate serviceDefaults {
-          description = "Forget old snapshots and prune the backup repository ${name}";
-          requires = [ "backups-init-${name}.service" ];
-          after = [ "backups-init-${name}.service" ];
-          unitConfig.RequiresMountsFor = [ d.path ];
-          restartIfChanged = false;
-          script = run "prune" (repoFile "prune" name d);
-        })
-      ) cfg.repositories)
+        nameValuePair "backups-prune-${name}" (
+          recursiveUpdate serviceDefaults {
+            description = "Forget old snapshots and prune the backup repository ${name}";
+            requires = [ "backups-init-${name}.service" ];
+            after = [ "backups-init-${name}.service" ] ++ optional (remote d) "network-online.target";
+            wants = optional (remote d) "network-online.target";
+            unitConfig.RequiresMountsFor = optional (d.path != null) d.path;
+            restartIfChanged = false;
+            script = run "prune" (repoFile "prune" name d);
+          }
+        )
+      ) pruned)
 
       (mapAttrs' (
         name: d:
-        nameValuePair "backups-check-${name}" (recursiveUpdate serviceDefaults {
-          description = "Check the backup repository ${name}";
-          requires = [ "backups-init-${name}.service" ];
-          after = [ "backups-init-${name}.service" ];
-          unitConfig.RequiresMountsFor = [ d.path ];
-          restartIfChanged = false;
-          script = run "check" (repoFile "check" name d);
-        })
+        nameValuePair "backups-copy-${name}" (
+          recursiveUpdate serviceDefaults {
+            description = "Copy snapshots into the backup repository ${name}";
+            requires = [
+              "backups-init-${name}.service"
+              "backups-init-${d.copyFrom}.service"
+            ];
+            after = [
+              "backups-init-${name}.service"
+              "backups-init-${d.copyFrom}.service"
+            ]
+            ++ optional (remote d) "network-online.target";
+            wants = optional (remote d) "network-online.target";
+            unitConfig.RequiresMountsFor = [
+              cfg.repositories.${d.copyFrom}.path
+            ]
+            ++ optional (d.path != null) d.path;
+            restartIfChanged = false;
+            script = run "copy" (repoFile "copy" name d);
+          }
+        )
+      ) copies)
+
+      (mapAttrs' (
+        name: d:
+        nameValuePair "backups-check-${name}" (
+          recursiveUpdate serviceDefaults {
+            description = "Check the backup repository ${name}";
+            requires = [ "backups-init-${name}.service" ];
+            after = [ "backups-init-${name}.service" ] ++ optional (remote d) "network-online.target";
+            wants = optional (remote d) "network-online.target";
+            unitConfig.RequiresMountsFor = optional (d.path != null) d.path;
+            restartIfChanged = false;
+            script = run "check" (repoFile "check" name d);
+          }
+        )
       ) cfg.repositories)
     ];
 
@@ -286,9 +405,8 @@ in
           }
         )
       ) (filterAttrs (name: _: itemsOf name != [ ]) cfg.jobs))
-      (mapAttrs' (
-        name: d: nameValuePair "backups-prune-${name}" (timer d.prune.schedule { })
-      ) cfg.repositories)
+      (mapAttrs' (name: d: nameValuePair "backups-prune-${name}" (timer d.prune.schedule { })) pruned)
+      (mapAttrs' (name: d: nameValuePair "backups-copy-${name}" (timer d.copy.schedule { })) copies)
       (mapAttrs' (
         name: d: nameValuePair "backups-check-${name}" (timer d.check.schedule { })
       ) cfg.repositories)

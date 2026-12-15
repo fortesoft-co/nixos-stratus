@@ -13,6 +13,9 @@ at one repository doesn't stop the others; the item fails if any did.
 `prune REPO.json`: forget snapshots outside the retention (a restore's
 safety snapshots by their own), and prune.
 
+`copy REPO.json`: copy the scheduled snapshots of the repository's tiers
+from the local repository it copies.
+
 `check REPO.json`: check the repository, reading a share of its data.
 
 `restore ALL.json ARGS`: backup-restore. Restores a snapshot into a
@@ -60,17 +63,63 @@ def mounted(d):
         )
 
 
-def exists(d):
-    return os.path.isfile(os.path.join(d["repository"], "config"))
+# restic's exit codes (0.17 on): no repository there; wrong password.
+NO_REPOSITORY = 10
+WRONG_PASSWORD = 12
 
 
-def restic(spec, d, *args, password=None, capture=False, check=True):
+def exists(spec, d):
+    if d["local"]:
+        return os.path.isfile(os.path.join(d["repository"], "config"))
+    # Asked before the repository has a password, restic still says which:
+    # "no repository" or "wrong password" (there is one).
+    with tempfile.NamedTemporaryFile("w", dir=spec["stateDir"], prefix=".probe.") as probe:
+        password = None
+        if not os.path.isfile(d["passwordFile"]):
+            probe.write("probe")
+            probe.flush()
+            password = probe.name
+        r = restic(spec, d, "cat", "config", password=password, capture=True, check=False)
+    if r.returncode == 0 or (password and r.returncode == WRONG_PASSWORD):
+        return True
+    if r.returncode == NO_REPOSITORY:
+        return False
+    raise DestError(f"{d['name']}: {d['repository']} can't be reached: {r.stderr.strip()}")
+
+
+def credentials(d):
+    """The repository's environment file: KEY=value lines, for it alone."""
+    env = {}
+    path = d.get("environmentFile")
+    if not path:
+        return env
+    try:
+        with open(path) as f:
+            for line in f:
+                line = line.strip()
+                if not line or line.startswith("#") or "=" not in line:
+                    continue
+                key, value = line.split("=", 1)
+                value = value.strip()
+                if len(value) >= 2 and value[0] == value[-1] and value[0] in "'\"":
+                    value = value[1:-1]
+                env[key.strip().removeprefix("export ").strip()] = value
+    except OSError as e:
+        raise DestError(f"{d['name']}: its environment file {path} can't be read: {e.strerror}")
+    return env
+
+
+def restic(spec, d, *args, password=None, capture=False, check=True, input=None):
     env = dict(os.environ)
+    env.update(credentials(d))
     env["RESTIC_REPOSITORY"] = d["repository"]
     env["RESTIC_PASSWORD_FILE"] = password or d["passwordFile"]
     env["RESTIC_CACHE_DIR"] = spec["cacheDir"]
-    cmd = [spec["restic"], "--retry-lock", "2h", *args]
-    r = subprocess.run(cmd, env=env, text=True, capture_output=capture)
+    cmd = [spec["restic"], "--retry-lock", "2h"]
+    if d.get("limitUpload"):
+        cmd += ["--limit-upload", str(d["limitUpload"])]
+    cmd += args
+    r = subprocess.run(cmd, env=env, text=True, capture_output=capture or input is not None, input=input)
     if check and r.returncode != 0:
         detail = (r.stderr or "").strip() if capture else ""
         raise DestError(f"{d['name']}: restic {args[0]} failed ({r.returncode}){': ' + detail if detail else ''}")
@@ -94,8 +143,8 @@ def init(spec, d):
     repo, pw = d["repository"], d["passwordFile"]
     if os.path.exists(pw) and os.path.getsize(pw) == 0:
         raise DestError(f"{d['name']}: {pw} is empty. A password is never replaced: put it back, or open the repository with the recovery secret and add a new key.")
-    if not exists(d):
-        if os.path.isdir(repo) and os.listdir(repo):
+    if not exists(spec, d):
+        if d["local"] and os.path.isdir(repo) and os.listdir(repo):
             raise DestError(
                 f"{d['name']}: {repo} has files but no restic repository in it; nothing is created there"
             )
@@ -103,9 +152,18 @@ def init(spec, d):
             if not d["generated"]:
                 raise DestError(f"{d['name']}: the password file {pw} doesn't exist")
             make_password(pw)
-        os.makedirs(repo, mode=0o700, exist_ok=True)
-        restic(spec, d, "init", "--repository-version", "2")
-        log(f"{d['name']}: created {repo}")
+        args = ["init", "--repository-version", "2"]
+        src = d["from"]
+        if src:
+            # The same chunking as the repository it copies, so copied data
+            # deduplicates as it did there.
+            mounted(src)
+            args += ["--from-repo", src["repository"], "--from-password-file", src["passwordFile"],
+                     "--copy-chunker-params"]
+        if d["local"]:
+            os.makedirs(repo, mode=0o700, exist_ok=True)
+        restic(spec, d, *args, capture=True)
+        log(f"{d['name']}: created {repo}" + (f", chunked like {src['name']}" if src else ""))
     elif not os.path.exists(pw) and d["generated"] and d["recoveryKeyFile"]:
         # A host rebuilt from its config: the repository survived, its
         # password didn't. The recovery secret opens it and adds a new one.
@@ -177,16 +235,16 @@ def item_args(item, staging, filelist, kind):
     return args
 
 
-def usable(d):
+def usable(spec, d):
     mounted(d)
-    if not exists(d):
+    if not exists(spec, d):
         raise DestError(f"{d['name']}: no repository at {d['repository']} (see backups-init-{d['name']}.service)")
     if not os.path.isfile(d["passwordFile"]):
         raise DestError(f"{d['name']}: the password file {d['passwordFile']} doesn't exist")
 
 
 def backup_to(spec, item, d, args):
-    usable(d)
+    usable(spec, d)
     start = time.time()
     r = restic(spec, d, *args, capture=True, check=False)
     summary = {}
@@ -210,6 +268,27 @@ def backup_to(spec, item, d, args):
         f"{summary.get('data_added', 0)} bytes added, {time.time() - start:.0f}s"
     )
     return summary, time.time() - start
+
+
+def write_inventory(spec, item, d, snapshot_id):
+    """A listing of the snapshot's files, kept as a snapshot of its own
+    tagged critical: it reaches the repositories the item doesn't."""
+    out = restic(spec, d, "ls", "--json", snapshot_id, capture=True).stdout
+    lines = [json.dumps({"item": item["name"], "snapshot": snapshot_id, "host": os.uname().nodename,
+                         "time": time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime())})]
+    files = 0
+    for line in out.splitlines():
+        try:
+            node = json.loads(line)
+        except ValueError:
+            continue
+        if node.get("struct_type") == "node" and node.get("type") == "file":
+            lines.append(json.dumps({"path": node["path"], "size": node.get("size", 0), "mtime": node.get("mtime")}))
+            files += 1
+    restic(spec, d, "backup", "--stdin", "--stdin-filename", f"{item['name']}.inventory.jsonl",
+           "--tag", f"inventory:{item['name']}", "--tag", "tier:critical", "--tag", "scheduled",
+           input="\n".join(lines) + "\n")
+    log(f"{d['name']}: inventory of {files} files kept")
 
 
 class PrepareFailed(Exception):
@@ -286,6 +365,8 @@ def backup_item(spec, item, repos, kind):
         for d in repos:
             try:
                 summary, duration = backup_to(spec, item, d, args)
+                if item["inventory"] and kind == "scheduled":
+                    write_inventory(spec, item, d, summary["snapshot_id"])
                 results[d["name"]] = (True, summary, duration)
             except DestError as e:
                 print(str(e), file=sys.stderr, flush=True)
@@ -361,6 +442,72 @@ def run_item(spec, item):
         fail(f"{item['name']}: failed for {', '.join(failed)}")
 
 
+def write_copy_metrics(spec, d, ok, duration):
+    state_file = os.path.join(spec["stateDir"], "copies", f"{d['name']}.json")
+    os.makedirs(os.path.dirname(state_file), mode=0o700, exist_ok=True)
+    try:
+        with open(state_file) as f:
+            state = json.load(f)
+    except (OSError, ValueError):
+        state = {}
+    now = time.time()
+    state.update({"lastRun": now, "ok": ok})
+    if ok:
+        state.update({"lastSuccess": now, "duration": duration})
+    with open(state_file + ".tmp", "w") as f:
+        json.dump(state, f)
+    os.rename(state_file + ".tmp", state_file)
+
+    mdir = spec["metricsDir"]
+    if not mdir:
+        return
+    os.makedirs(mdir, exist_ok=True)
+    lines = []
+    for metric, key, help_ in [
+        ("last_success_timestamp_seconds", "lastSuccess", "When the copy into the repository last worked."),
+        ("last_run_timestamp_seconds", "lastRun", "When the copy into the repository last ran."),
+        ("last_run_success", "ok", "Whether the last copy worked (1) or not (0)."),
+        ("duration_seconds", "duration", "How long the last successful copy took."),
+    ]:
+        name = f"stratus_backup_copy_{metric}"
+        lines += [f"# HELP {name} {help_}", f"# TYPE {name} gauge"]
+        if key in state:
+            value = int(state[key]) if isinstance(state[key], bool) else state[key]
+            lines.append(f'{name}{{repository="{d["name"]}",from="{d["from"]["name"]}"}} {value}')
+    out = os.path.join(mdir, f"backups-copy-{d['name']}.prom")
+    with open(out + ".tmp", "w") as f:
+        f.write("\n".join(lines) + "\n")
+    os.chmod(out + ".tmp", 0o644)
+    os.rename(out + ".tmp", out)
+
+
+def copy(spec, d):
+    """The scheduled snapshots of the repository's tiers, copied from the
+    local repository it copies. Only what's new is sent."""
+    src = d["from"]
+    start = time.time()
+    try:
+        usable(spec, src)
+        usable(spec, d)
+        args = ["copy", "--from-repo", src["repository"], "--from-password-file", src["passwordFile"]]
+        if d["tiers"] == "all":
+            args += ["--tag", "scheduled"]
+        else:
+            for t in d["tiers"]:
+                # Comma: both tags; repeated: either.
+                args += ["--tag", f"scheduled,tier:{t}"]
+        r = restic(spec, d, *args, capture=True, check=False)
+        copied = sum(1 for l in r.stdout.splitlines() if l.startswith("snapshot ") and " saved" in l)
+        if r.returncode != 0:
+            raise DestError(f"{d['name']}: copy from {src['name']} failed: {r.stderr.strip()}")
+    except DestError as e:
+        write_copy_metrics(spec, d, False, 0)
+        fail(str(e))
+    write_copy_metrics(spec, d, True, time.time() - start)
+    tiers = "every tier" if d["tiers"] == "all" else ", ".join(d["tiers"])
+    log(f"{d['name']}: {copied} new snapshots copied from {src['name']} ({tiers}), {time.time() - start:.0f}s")
+
+
 def forget_args(d):
     r = d["retention"]
     args = ["forget", "--prune", "--group-by", "host,tags", "--tag", "scheduled"]
@@ -370,6 +517,8 @@ def forget_args(d):
             args += [opt, str(r[key])]
     if len(args) == 6:
         raise DestError(f"{d['name']}: retention keeps nothing; refusing to forget every snapshot")
+    if d.get("maxUnused"):
+        args += ["--max-unused", d["maxUnused"]]
     return args
 
 
@@ -386,16 +535,23 @@ class RestoreError(Exception):
     pass
 
 
-def source(item, from_):
+def sources(item):
+    """Where an item can be restored from: its repositories, then the
+    copies its snapshots reach."""
+    return item["repos"] + item["copies"]
+
+
+def source(spec, item, from_):
     """The first usable repository of the item, or the one asked for."""
-    if from_ and from_ not in item["repositories"]:
-        raise RestoreError(f"{item['name']} isn't backed up to {from_} (it goes to {', '.join(item['repositories'])})")
+    names = [d["name"] for d in sources(item)]
+    if from_ and from_ not in names:
+        raise RestoreError(f"{item['name']} isn't in {from_} (it's in {', '.join(names)})")
     errors = []
-    for d in item["repos"]:
+    for d in sources(item):
         if from_ and d["name"] != from_:
             continue
         try:
-            usable(d)
+            usable(spec, d)
             return d
         except DestError as e:
             errors.append(str(e))
@@ -565,10 +721,11 @@ def restore(spec, argv):
         for name in names:
             item = items[name]
             try:
-                from_ = a.from_ if a.from_ in item["repositories"] else None
+                names = [r["name"] for r in sources(item)]
+                from_ = a.from_ if a.from_ in names else None
                 if a.from_ and not a.all and not from_:
-                    raise RestoreError(f"{name} isn't backed up to {a.from_} (it goes to {', '.join(item['repositories'])})")
-                d = source(item, from_)
+                    raise RestoreError(f"{name} isn't in {a.from_} (it's in {', '.join(names)})")
+                d = source(spec, item, from_)
                 restore_item(spec, item, d, snapshot(spec, item, d, "latest"), True, not a.no_safety_backup)
             except (RestoreError, DestError) as e:
                 print(str(e), file=sys.stderr, flush=True)
@@ -579,7 +736,7 @@ def restore(spec, argv):
 
     item = items[a.items[0]]
     try:
-        d = source(item, a.from_)
+        d = source(spec, item, a.from_)
         snap = snapshot(spec, item, d, a.snapshot)
         if a.path or a.target:
             restore_files(spec, item, d, snap, a.path, a.target)
@@ -590,9 +747,9 @@ def restore(spec, argv):
 
 
 def main():
-    modes = ("init", "item", "prune", "check", "restore")
+    modes = ("init", "item", "copy", "prune", "check", "restore")
     if len(sys.argv) < 3 or sys.argv[1] not in modes:
-        fail("usage: backup.py init|item|prune|check|restore SPEC.json [ARGS]")
+        fail("usage: backup.py init|item|copy|prune|check|restore SPEC.json [ARGS]")
     with open(sys.argv[2]) as f:
         spec = json.load(f)
     mode = sys.argv[1]
@@ -601,6 +758,8 @@ def main():
             init(spec, spec["repo"])
         elif mode == "item":
             run_item(spec, spec["item"])
+        elif mode == "copy":
+            copy(spec, spec["repo"])
         elif mode == "prune":
             prune(spec, spec["repo"])
         elif mode == "check":
