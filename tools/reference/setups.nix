@@ -24,7 +24,7 @@
     services.stratus.backups = {
       enable = true;
       recoveryKeyFile = "/run/secrets/backup-recovery";
-      destinations.usb.repository = "/mnt/backup/restic";
+      repositories.usb.path = "/mnt/backup/restic";
       items.documents.paths = [ "/srv/documents" ];
     };
   };

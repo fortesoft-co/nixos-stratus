@@ -2,12 +2,17 @@
 # nothing of stratus around it. On a machine: each item is its own unit and
 # a job runs them one after another, a failing one not stopping the next;
 # filters (exclude, include-only, size, marker files) and a prepare step
-# shape the snapshot; an item goes to each of its destinations, one failing
+# shape the snapshot; an item goes to each of its repositories, one failing
 # not stopping the others; passwords are made once and never replaced, and
 # the recovery secret opens every repository; nothing touches a repository
 # whose disk isn't mounted, so no repository is made under a bare mount
 # point (what happened to two of ultracore's on 2026-07-11); results are
-# written as metrics; prune and check run.
+# written as metrics; prune and check run. backup-restore puts an item
+# back: it shows what would change and won't go ahead unasked, takes a
+# safety backup first, stops the item's units, swaps the data in, runs the
+# restore step, starts the units, and the safety backup undoes it; files
+# can come back into a folder instead; a filtered item is laid over what's
+# there; --all restores every item it can.
 {
   pkgs,
   self,
@@ -35,7 +40,7 @@ let
           system.stateVersion = "26.05";
           services.stratus.backups = {
             enable = true;
-            destinations.usb.repository = "/mnt/backup/restic";
+            repositories.usb.path = "/mnt/backup/restic";
             items.documents.paths = [ "/home/alice/Documents" ];
           };
         }
@@ -50,9 +55,9 @@ assert !(alone.options.services ? firn);
 assert alone.config.systemd.services ? "backup-documents";
 assert alone.config.systemd.services ? "backups-init-usb";
 assert alone.config.systemd.timers ? "backups-job-nightly";
-assert alone.config.services.stratus.backups.destinations.usb.mountPoint == "/mnt/backup";
+assert alone.config.services.stratus.backups.repositories.usb.mountPoint == "/mnt/backup";
 assert lib.any (lib.hasInfix "recoveryKeyFile is not set") alone.config.warnings;
-assert hasMessage (standalone { services.stratus.backups.items.documents.destinations = [ "nas" ]; }) "no such destination: nas";
+assert hasMessage (standalone { services.stratus.backups.items.documents.repositories = [ "nas" ]; }) "no such repository: nas";
 assert hasMessage (standalone { services.stratus.backups.items.documents.job = "weekly"; }) "no such job: weekly";
 assert hasMessage (standalone { services.stratus.backups.items.empty = { }; }) "empty have no paths";
 pkgs.testers.runNixOSTest {
@@ -78,15 +83,15 @@ pkgs.testers.runNixOSTest {
         recoveryKeyFile = "/etc/backup-recovery";
         metricsDir = "/var/lib/metrics";
 
-        destinations = {
+        repositories = {
           # On its own disk: found through fileSystems.
-          disk.repository = "/mnt/disk/restic";
+          disk.path = "/mnt/disk/restic";
           # On the root filesystem.
-          local.repository = "/var/lib/backup-local";
+          local.path = "/var/lib/backup-local";
           # A disk fileSystems doesn't know (like a ZFS dataset), never
           # mounted here.
           pool = {
-            repository = "/srv/pool/restic";
+            path = "/srv/pool/restic";
             mountPoint = "/srv/pool";
           };
         };
@@ -95,11 +100,11 @@ pkgs.testers.runNixOSTest {
         items = {
           broken = {
             prepare = "echo 'the database is down' >&2; exit 3";
-            destinations = [ "local" ];
+            repositories = [ "local" ];
           };
           db = {
             prepare = ''echo dump-content >"$BACKUP_STAGING/db.dump"'';
-            destinations = [ "local" ];
+            repositories = [ "local" ];
           };
           docs = {
             paths = [ "/srv/data/docs" ];
@@ -107,7 +112,7 @@ pkgs.testers.runNixOSTest {
             exclude = [ "*.tmp" ];
             maxFileSize = "1M";
             excludeIfPresent = [ ".nobackup" ];
-            destinations = [
+            repositories = [
               "disk"
               "local"
             ];
@@ -116,12 +121,26 @@ pkgs.testers.runNixOSTest {
             paths = [ "/srv/data/music" ];
             tier = "bulk";
             include = [ "*.flac" ];
-            destinations = [ "disk" ];
+            repositories = [ "disk" ];
           };
-          # Its own job: one destination missing, the other fine.
+          # An app's data: files, a "database" dumped and loaded back, and
+          # the service using them.
+          app = {
+            paths = [ "/srv/app/files" ];
+            # Slow while /srv/app/slow exists, to overlap with a restore.
+            prepare = ''
+              [ ! -e /srv/app/slow ] || sleep 6
+              cp /srv/app/db/value "$BACKUP_STAGING/db"
+            '';
+            restore = ''cp "$BACKUP_STAGING/db" /srv/app/db/value'';
+            units = [ "fake-app.service" ];
+            repositories = [ "local" ];
+            job = "weekly";
+          };
+          # Its own job: one repository missing, the other fine.
           split = {
             paths = [ "/srv/data/docs" ];
-            destinations = [
+            repositories = [
               "pool"
               "local"
             ];
@@ -142,7 +161,16 @@ pkgs.testers.runNixOSTest {
         "f /srv/data/music/a.flac 0644 root root - flac"
         "f /srv/data/music/b.mp3 0644 root root - mp3"
         "f /srv/data/music/sub/c.FLAC 0644 root root - FLAC"
+        "d /srv/app/files 0755 root root -"
+        "d /srv/app/db 0755 root root -"
       ];
+      systemd.services.fake-app = {
+        wantedBy = [ "multi-user.target" ];
+        serviceConfig = {
+          ExecStart = "${pkgs.coreutils}/bin/sleep infinity";
+          ExecStartPost = "${pkgs.bash}/bin/sh -c 'echo started >>/srv/app/starts'";
+        };
+      };
     };
 
   testScript = ''
@@ -227,14 +255,14 @@ pkgs.testers.runNixOSTest {
     with subtest("results are written as metrics"):
         out = machine.succeed("cat /var/lib/metrics/backup-docs.prom")
         for dest in ["disk", "local"]:
-            assert f'stratus_backup_last_success_timestamp_seconds{{item="docs",tier="critical",destination="{dest}"}}' in out, out
-            assert f'stratus_backup_last_run_success{{item="docs",tier="critical",destination="{dest}"}} 1' in out, out
+            assert f'stratus_backup_last_success_timestamp_seconds{{item="docs",tier="critical",repository="{dest}"}}' in out, out
+            assert f'stratus_backup_last_run_success{{item="docs",tier="critical",repository="{dest}"}} 1' in out, out
         out = machine.succeed("cat /var/lib/metrics/backup-broken.prom")
-        assert 'stratus_backup_last_run_success{item="broken",tier="standard",destination="local"} 0' in out, out
+        assert 'stratus_backup_last_run_success{item="broken",tier="standard",repository="local"} 0' in out, out
         assert not any(l.startswith("stratus_backup_last_success_timestamp_seconds{") for l in out.splitlines()), out
         assert machine.succeed("stat -c %a /var/lib/metrics/backup-docs.prom").strip() == "644"
 
-    with subtest("one destination failing doesn't stop the others"):
+    with subtest("one repository failing doesn't stop the others"):
         machine.fail("systemctl start backup-split.service")
         assert len(snapshots("local", "/var/lib/backup-local", "split")) == 1
         out = machine.succeed("journalctl -u backup-split.service")
@@ -268,7 +296,113 @@ pkgs.testers.runNixOSTest {
         machine.succeed("systemctl start backups-check-local.service")
         assert len(snapshots("local", "/var/lib/backup-local", "docs")) == 1
 
-    with subtest("timers: one per job with items, prune and check per destination"):
+    def read(path):
+        return machine.succeed(f"cat {path}").strip()
+
+    def starts():
+        return len(read("/srv/app/starts").splitlines())
+
+    with subtest("restore: nothing replaced without --yes"):
+        machine.succeed("echo v1 >/srv/app/files/a && echo keep >/srv/app/files/b && echo v1 >/srv/app/db/value")
+        machine.succeed("systemctl start backup-app.service")
+        machine.succeed("echo v2 >/srv/app/files/a && rm /srv/app/files/b && echo new >/srv/app/files/c && echo v2 >/srv/app/db/value")
+        out = machine.fail("backup-restore app </dev/null 2>&1")
+        assert "--yes" in out, out
+        assert read("/srv/app/files/a") == "v2" and read("/srv/app/db/value") == "v2"
+
+    with subtest("restore: a safety backup first, the units stopped and started, the data and dump back"):
+        before = starts()
+        out = machine.succeed("backup-restore app --yes 2>&1")
+        assert "deleting" in out and "safety backup" in out, out
+        assert read("/srv/app/files/a") == "v1" and read("/srv/app/files/b") == "keep"
+        machine.fail("test -e /srv/app/files/c")
+        assert read("/srv/app/db/value") == "v1"
+        machine.succeed("systemctl is-active fake-app.service")
+        assert starts() == before + 1, (before, starts())
+        safety = [s for s in snapshots("local", "/var/lib/backup-local", "app") if "pre-restore" in s["tags"]]
+        assert len(safety) == 1, safety
+        undo = out.split("undo with: backup-restore app --snapshot ")[1].split()[0]
+        assert safety[0]["short_id"] == undo, (safety, undo)
+
+    with subtest("restore: the safety backup undoes it, and latest means the latest scheduled backup"):
+        machine.succeed(f"backup-restore app --snapshot {undo} --no-safety-backup --yes")
+        assert read("/srv/app/files/a") == "v2" and read("/srv/app/db/value") == "v2"
+        machine.succeed("test -e /srv/app/files/c")
+        machine.fail("test -e /srv/app/files/b")
+        machine.succeed("backup-restore app --no-safety-backup --yes")
+        assert read("/srv/app/files/a") == "v1" and read("/srv/app/db/value") == "v1"
+
+    with subtest("restore: files into a folder, nothing live touched"):
+        machine.succeed("echo changed >/srv/data/docs/a.txt")
+        machine.succeed("backup-restore docs --path /srv/data/docs/a.txt --target /tmp/out")
+        assert read("/tmp/out/srv/data/docs/a.txt") == "kept"
+        assert read("/srv/data/docs/a.txt") == "changed"
+        machine.succeed("backup-restore docs --from disk --target /tmp/out2")
+        machine.succeed("test -f /tmp/out2/srv/data/docs/a.txt")
+
+    with subtest("restore: a filtered item is laid over what's there"):
+        machine.succeed("echo changed >/srv/data/music/a.flac && echo new >/srv/data/music/new.mp3")
+        machine.succeed("backup-restore music --yes --no-safety-backup")
+        assert read("/srv/data/music/a.flac") == "flac"
+        machine.succeed("test -e /srv/data/music/new.mp3 && test -e /srv/data/music/b.mp3")
+
+    with subtest("restore --all: every item it can, and says which it couldn't"):
+        machine.succeed("echo v3 >/srv/app/files/a")
+        out = machine.fail("backup-restore --all --yes --no-safety-backup 2>&1")
+        assert "not restored: broken" in out, out
+        assert read("/srv/app/files/a") == "v1"
+        assert read("/srv/data/docs/a.txt") == "kept"
+
+    def latest_scheduled(item):
+        snaps = [s for s in snapshots("local", "/var/lib/backup-local", item) if "scheduled" in s["tags"]]
+        return sorted(snaps, key=lambda s: s["time"])[-1]
+
+    def dumped(snap, path):
+        return restic("local", "/var/lib/backup-local", "dump", snap["id"], path).strip()
+
+    staged_db = "/var/lib/stratus-backups/staging/app/db"
+
+    with subtest("a restore started during the item's backup waits, and restores what was latest when asked"):
+        # Live data now v1; latest scheduled backup has v1. Change it, and
+        # back it up slowly.
+        asked_for = latest_scheduled("app")
+        machine.succeed("echo v4 >/srv/app/files/a && echo v4 >/srv/app/db/value && touch /srv/app/slow")
+        machine.succeed("systemctl start --no-block backup-app.service")
+        machine.wait_until_succeeds("grep -q backup-app.service /var/lib/stratus-backups/locks/app.lock")
+        out = machine.succeed("backup-restore app --yes 2>&1")
+        assert "waiting for backup-app.service" in out, out
+        assert f"restoring backup {asked_for['short_id']}" in out, out
+        assert read("/srv/app/files/a") == "v1" and read("/srv/app/db/value") == "v1"
+        # The backup it waited for finished whole: v4, dump included.
+        taken = latest_scheduled("app")
+        assert taken["id"] != asked_for["id"]
+        assert dumped(taken, "/srv/app/files/a") == "v4" and dumped(taken, staged_db) == "v4"
+
+    with subtest("a backup started during a restore waits, and backs up the restored data"):
+        machine.succeed("echo v5 >/srv/app/files/a && echo v5 >/srv/app/db/value")
+        machine.succeed(
+            "systemd-run --no-block --unit=test-restore sh -c"
+            " '/run/current-system/sw/bin/backup-restore app --snapshot " + taken["short_id"]
+            + " --yes >/tmp/restore.log 2>&1; echo $? >/tmp/restore.rc'"
+        )
+        machine.wait_until_succeeds(
+            "grep -q backup-restore /var/lib/stratus-backups/locks/app.lock || test -f /tmp/restore.rc", timeout=60
+        )
+        machine.fail("test -f /tmp/restore.rc")
+        machine.succeed("systemctl start backup-app.service")
+        machine.wait_until_succeeds("test -f /tmp/restore.rc")
+        assert read("/tmp/restore.rc") == "0", read("/tmp/restore.log")
+        assert "waiting for backup-restore" in machine.succeed("journalctl -u backup-app.service")
+        assert read("/srv/app/files/a") == "v4" and read("/srv/app/db/value") == "v4"
+        after = latest_scheduled("app")
+        assert dumped(after, "/srv/app/files/a") == "v4" and dumped(after, staged_db) == "v4"
+        machine.succeed("rm /srv/app/slow")
+
+    with subtest("prune keeps the safety backup by its own retention"):
+        machine.succeed("systemctl start backups-prune-local.service")
+        assert any("pre-restore" in s["tags"] for s in snapshots("local", "/var/lib/backup-local", "app"))
+
+    with subtest("timers: one per job with items, prune and check per repository"):
         out = machine.succeed("systemctl list-timers --all --no-legend")
         for t in ["backups-job-nightly", "backups-job-weekly", "backups-prune-disk", "backups-check-local"]:
             assert t in out, (t, out)

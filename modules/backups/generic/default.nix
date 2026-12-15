@@ -2,11 +2,13 @@
 # foundation or the apps (stratus's wiring sits next to this folder).
 #
 # Units, per name:
-#   backup-<item>.service            backs one item up to its destinations
+#   backup-<item>.service            backs one item up to its repositories
 #   backups-job-<job>.{timer,service} starts a job's items, one after another
-#   backups-init-<dest>.service       creates and opens a repository
-#   backups-prune-<dest>.{timer,service}  forgets by retention, prunes
-#   backups-check-<dest>.{timer,service}  checks the repository
+#   backups-init-<repo>.service       creates and opens a repository
+#   backups-prune-<repo>.{timer,service}  forgets by retention, prunes
+#   backups-check-<repo>.{timer,service}  checks the repository
+#
+# And backup-restore, the command that puts an item back.
 #
 # A job's items are ordered with After= only: one failing never stops the
 # next. Nothing touches a repository whose disk isn't mounted.
@@ -25,9 +27,10 @@ let
 
   passwordOf = name: d: if d.passwordFile != null then d.passwordFile else "${cfg.keysDir}/${name}";
 
-  destSpec = name: d: {
+  repoSpec = name: d: {
     inherit name;
-    inherit (d) repository mountPoint retention;
+    inherit (d) mountPoint retention;
+    repository = d.path;
     passwordFile = passwordOf name d;
     generated = d.passwordFile == null;
     recoveryKeyFile = cfg.recoveryKeyFile;
@@ -38,6 +41,7 @@ let
     restic = getExe cfg.package;
     cacheDir = "/var/cache/stratus-backups";
     inherit (cfg) stateDir metricsDir;
+    preRestoreKeep = cfg.safetyBackupRetention;
   };
 
   specFile = kind: name: value: pkgs.writeText "backup-${kind}-${name}.json" (builtins.toJSON (common // value));
@@ -54,33 +58,62 @@ let
         ''
       );
 
-  itemSpec =
+  restoreScript =
     name: item:
-    specFile "item" name {
-      item = {
-        inherit name;
-        inherit (item)
-          paths
-          tier
-          exclude
-          include
-          maxFileSize
-          excludeIfPresent
-          stopUnits
-          destinations
-          ;
-        prepare = prepareScript name item;
-        dests = map (d: destSpec d cfg.destinations.${d}) item.destinations;
-      };
-    };
+    if item.restore == "" then
+      null
+    else
+      toString (
+        pkgs.writeShellScript "backup-${name}-restore" ''
+          set -euo pipefail
+          ${item.restore}
+        ''
+      );
 
-  destFile = kind: name: d: specFile kind name { dest = destSpec name d; };
+  itemData = name: item: {
+    inherit name;
+    inherit (item)
+      paths
+      tier
+      exclude
+      include
+      maxFileSize
+      excludeIfPresent
+      stopUnits
+      units
+      repositories
+      ;
+    prepare = prepareScript name item;
+    restore = restoreScript name item;
+    repos = map (d: repoSpec d cfg.repositories.${d}) item.repositories;
+  };
+
+  itemSpec = name: item: specFile "item" name { item = itemData name item; };
+
+  # Every item, for backup-restore.
+  allSpec = specFile "restore" "all" {
+    items = mapAttrs itemData cfg.items;
+    order = concatMap itemsOf (attrNames cfg.jobs);
+  };
+
+  restoreCommand = pkgs.writeShellApplication {
+    name = "backup-restore";
+    runtimeInputs = [
+      cfg.package
+      pkgs.rsync
+      pkgs.systemd
+      pkgs.coreutils
+    ];
+    text = ''exec ${python} -I ${script} restore ${allSpec} "$@"'';
+  };
+
+  repoFile = kind: name: d: specFile kind name { repo = repoSpec name d; };
 
   run = mode: file: "${python} -I ${script} ${mode} ${file}";
 
   # Local repositories an item writes to: waited for, not required, so a
-  # destination whose disk is missing fails only itself.
-  repoPaths = item: map (d: cfg.destinations.${d}.repository) item.destinations;
+  # repository whose disk is missing fails only itself.
+  repoPaths = item: map (d: cfg.repositories.${d}.path) item.repositories;
 
   # A job's items in a fixed order (by name), each after the one before.
   itemsOf = job: sort lessThan (attrNames (filterAttrs (_: i: i.job == job) cfg.items));
@@ -115,15 +148,15 @@ let
   };
 
   badNames = filter (n: builtins.match "[a-z0-9][a-z0-9-]*" n == null) (
-    attrNames cfg.items ++ attrNames cfg.destinations ++ attrNames cfg.jobs
+    attrNames cfg.items ++ attrNames cfg.repositories ++ attrNames cfg.jobs
   );
-  unknownDests = unique (
-    concatMap (i: filter (d: !(cfg.destinations ? ${d})) i.destinations) (attrValues cfg.items)
+  unknownRepos = unique (
+    concatMap (i: filter (d: !(cfg.repositories ? ${d})) i.repositories) (attrValues cfg.items)
   );
   unknownJobs = unique (
     filter (j: !(cfg.jobs ? ${j})) (map (i: i.job) (attrValues cfg.items))
   );
-  noDests = attrNames (filterAttrs (_: i: i.destinations == [ ]) cfg.items);
+  noRepos = attrNames (filterAttrs (_: i: i.repositories == [ ]) cfg.items);
   noPaths = attrNames (filterAttrs (_: i: i.paths == [ ] && i.prepare == "") cfg.items);
 in
 {
@@ -135,19 +168,19 @@ in
     assertions = [
       {
         assertion = badNames == [ ];
-        message = "services.stratus.backups: item, destination and job names take lowercase letters, digits and -: ${concatStringsSep ", " badNames}.";
+        message = "services.stratus.backups: item, repository and job names take lowercase letters, digits and -: ${concatStringsSep ", " badNames}.";
       }
       {
-        assertion = unknownDests == [ ];
-        message = "services.stratus.backups.items: no such destination: ${concatStringsSep ", " unknownDests}.";
+        assertion = unknownRepos == [ ];
+        message = "services.stratus.backups.items: no such repository: ${concatStringsSep ", " unknownRepos}.";
       }
       {
         assertion = unknownJobs == [ ];
         message = "services.stratus.backups.items: no such job: ${concatStringsSep ", " unknownJobs}.";
       }
       {
-        assertion = noDests == [ ];
-        message = "services.stratus.backups.items: ${concatStringsSep ", " noDests} go to no destination: declare one in services.stratus.backups.destinations.";
+        assertion = noRepos == [ ];
+        message = "services.stratus.backups.items: ${concatStringsSep ", " noRepos} go to no repository: declare one in services.stratus.backups.repositories.";
       }
       {
         assertion = noPaths == [ ];
@@ -155,12 +188,15 @@ in
       }
     ];
 
-    warnings = optional (cfg.recoveryKeyFile == null && cfg.destinations != { }) ''
+    warnings = optional (cfg.recoveryKeyFile == null && cfg.repositories != { }) ''
       services.stratus.backups.recoveryKeyFile is not set: the repositories open only with
       passwords kept on this host, so losing the host loses the backups. Set a recovery
       secret, and keep a copy of it somewhere else.'';
 
-    environment.systemPackages = [ cfg.package ];
+    environment.systemPackages = [
+      cfg.package
+      restoreCommand
+    ];
 
     systemd.tmpfiles.rules = [
       "d ${cfg.stateDir} 0700 root root -"
@@ -175,19 +211,19 @@ in
           description = "Create and open the backup repository ${name}";
           wantedBy = [ "multi-user.target" ];
           after = [ "local-fs.target" ];
-          unitConfig.RequiresMountsFor = [ d.repository ];
+          unitConfig.RequiresMountsFor = [ d.path ];
           serviceConfig.RemainAfterExit = true;
-          script = run "init" (destFile "init" name d);
-          restartTriggers = [ (destFile "init" name d) ];
+          script = run "init" (repoFile "init" name d);
+          restartTriggers = [ (repoFile "init" name d) ];
         })
-      ) cfg.destinations)
+      ) cfg.repositories)
 
       (mapAttrs' (
         name: item:
         nameValuePair "backup-${name}" (recursiveUpdate serviceDefaults {
           description = "Back up ${name}";
-          wants = map (d: "backups-init-${d}.service") item.destinations;
-          after = map (d: "backups-init-${d}.service") item.destinations ++ previous name item;
+          wants = map (d: "backups-init-${d}.service") item.repositories;
+          after = map (d: "backups-init-${d}.service") item.repositories ++ previous name item;
           unitConfig = {
             RequiresMountsFor = item.paths;
             WantsMountsFor = repoPaths item;
@@ -220,11 +256,11 @@ in
           description = "Forget old snapshots and prune the backup repository ${name}";
           requires = [ "backups-init-${name}.service" ];
           after = [ "backups-init-${name}.service" ];
-          unitConfig.RequiresMountsFor = [ d.repository ];
+          unitConfig.RequiresMountsFor = [ d.path ];
           restartIfChanged = false;
-          script = run "prune" (destFile "prune" name d);
+          script = run "prune" (repoFile "prune" name d);
         })
-      ) cfg.destinations)
+      ) cfg.repositories)
 
       (mapAttrs' (
         name: d:
@@ -232,11 +268,11 @@ in
           description = "Check the backup repository ${name}";
           requires = [ "backups-init-${name}.service" ];
           after = [ "backups-init-${name}.service" ];
-          unitConfig.RequiresMountsFor = [ d.repository ];
+          unitConfig.RequiresMountsFor = [ d.path ];
           restartIfChanged = false;
-          script = run "check" (destFile "check" name d);
+          script = run "check" (repoFile "check" name d);
         })
-      ) cfg.destinations)
+      ) cfg.repositories)
     ];
 
     systemd.timers = mkMerge [
@@ -251,10 +287,10 @@ in
       ) (filterAttrs (name: _: itemsOf name != [ ]) cfg.jobs))
       (mapAttrs' (
         name: d: nameValuePair "backups-prune-${name}" (timer d.prune.schedule { })
-      ) cfg.destinations)
+      ) cfg.repositories)
       (mapAttrs' (
         name: d: nameValuePair "backups-check-${name}" (timer d.check.schedule { })
-      ) cfg.destinations)
+      ) cfg.repositories)
     ];
   };
 }

@@ -95,8 +95,8 @@ in
       type = types.str;
       default = "/var/lib/stratus-backups/keys";
       description = ''
-        Root-only folder for the passwords made for destinations without a
-        `passwordFile`: one per destination, made when its repository is
+        Root-only folder for the passwords made for repositories without a
+        `passwordFile`: one per repository, made when its repository is
         created, never replaced.
       '';
     };
@@ -110,6 +110,16 @@ in
       '';
     };
 
+    safetyBackupRetention = mkOption {
+      type = duration;
+      default = "30d";
+      description = ''
+        How long the safety backups `backup-restore` takes before replacing
+        data (snapshots tagged `pre-restore`) are kept. The scheduled
+        retention never applies to them.
+      '';
+    };
+
     metricsDir = mkOption {
       type = types.nullOr types.str;
       default = null;
@@ -117,22 +127,22 @@ in
       description = ''
         Folder to write each item's results to as Prometheus metrics, in
         the node exporter's textfile format: last success, last run and
-        whether it worked, duration, data added, per item and destination.
+        whether it worked, duration, data added, per item and repository.
         null = none written.
       '';
     };
 
-    destinations = mkOption {
+    repositories = mkOption {
       type = types.attrsOf (
         types.submodule (
           { name, config, ... }:
           {
             options = {
-              repository = mkOption {
+              path = mkOption {
                 type = absolute;
                 example = "/mnt/backup/restic/host";
                 description = ''
-                  The restic repository: a folder on a local disk. Made
+                  The repository's folder, on a local disk. Made
                   when missing, but never on a disk that isn't mounted,
                   and never in a folder that has other things in it.
                 '';
@@ -149,8 +159,8 @@ in
 
               mountPoint = mkOption {
                 type = types.nullOr types.str;
-                default = mountOf config.repository;
-                defaultText = literalMD "the `fileSystems` mount point `repository` is under, if any";
+                default = mountOf config.path;
+                defaultText = literalMD "the `fileSystems` mount point `path` is under, if any";
                 description = ''
                   Where the repository's disk is mounted. Nothing touches
                   the repository unless this is mounted, so a disk that
@@ -235,7 +245,7 @@ in
               description = ''
                 How much it matters: `critical` (databases, secrets,
                 documents), `standard` (data you'd miss), `bulk` (big,
-                rebuildable libraries). Destinations off the host take
+                rebuildable libraries). Repositories off the host take
                 only some tiers.
               '';
             };
@@ -282,6 +292,28 @@ in
               '';
             };
 
+            restore = mkOption {
+              type = types.lines;
+              default = "";
+              example = "pg_restore --clean -d mydb \"$BACKUP_STAGING/mydb.dump\"";
+              description = ''
+                Shell run by `backup-restore` after the item's files are
+                back, as root, with its units stopped: the reverse of
+                `prepare`. `$BACKUP_STAGING` is the restored output of
+                `prepare` (the dump to load).
+              '';
+            };
+
+            units = mkOption {
+              type = types.listOf types.str;
+              default = [ ];
+              example = [ "myapp.service" ];
+              description = ''
+                Units using the item's data: stopped while `backup-restore`
+                puts it back, started again after.
+              '';
+            };
+
             stopUnits = mkOption {
               type = types.listOf types.str;
               default = [ ];
@@ -292,12 +324,12 @@ in
               '';
             };
 
-            destinations = mkOption {
+            repositories = mkOption {
               type = types.listOf name;
-              default = attrNames cfg.destinations;
-              defaultText = literalMD "every destination";
+              default = attrNames cfg.repositories;
+              defaultText = literalMD "every repository";
               description = ''
-                Destinations the item is backed up to. A failure at one
+                Repositories the item is backed up to. A failure at one
                 doesn't stop the others.
               '';
             };

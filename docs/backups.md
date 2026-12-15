@@ -3,17 +3,17 @@
 `nixosModules.backups` · options under `services.stratus.backups` ·
 [options reference](reference/backups.md)
 
-Backups with [restic](https://restic.net): what to back up (items), where to
-(destinations), and when (jobs). Each item is its own unit with its own
-journal; a job runs its items one after another, and one failing never stops
-the next.
+Backups with [restic](https://restic.net): what to back up (items), the
+repositories they're kept in, when (jobs), and `backup-restore` to put them
+back. Each item is its own unit with its own journal; a job runs its items one
+after another, and one failing never stops the next.
 
 ```nix
 services.stratus.backups = {
   enable = true;
   recoveryKeyFile = "/run/secrets/backup-recovery";
 
-  destinations.usb.repository = "/mnt/backup/restic";
+  repositories.usb.path = "/mnt/backup/restic";
 
   items.documents = {
     paths = [ "/srv/documents" ];
@@ -47,9 +47,13 @@ An item is what's backed up together, in one snapshot:
   these, by name or by path inside the folder), `maxFileSize`, and
   `excludeIfPresent` (folders holding a file of that name: their contents
   are left out, the marker file itself is kept).
+- **`restore`**: shell run by `backup-restore` once the files are back, the
+  reverse of `prepare`: `$BACKUP_STAGING` is the restored prepare output (the
+  dump to load).
+- **`units`**: units using the item's data, stopped while it's restored.
 - **`stopUnits`**: units stopped during the backup and started after. The last
   resort, for data with no safe way to copy it while running.
-- **`destinations`**: where it goes, every destination by default.
+- **`repositories`**: where it goes, every repository by default.
 - **`job`**: which schedule runs it, `nightly` by default.
 
 A filtered selection is its own item. Two items over the same folder, one
@@ -69,10 +73,11 @@ items.projects = {
 };
 ```
 
-## Destinations
+## Repositories
 
-A destination is a restic repository on a local disk. Each has its own
-password: a file you give (`passwordFile`), or one made for it in `keysDir`
+A repository is where an item's snapshots are kept, and where they're
+restored from: a restic repository in a folder on a local disk (`path`). Each
+has its own password: a file you give (`passwordFile`), or one made for it in `keysDir`
 when the repository is created, root-only, and never replaced.
 
 - **Nothing touches a repository whose disk isn't mounted.** The disk is
@@ -94,13 +99,13 @@ when the repository is created, root-only, and never replaced.
   of its data each time (`check.readDataSubset`), so corruption is found
   over the months.
 
-An item backed up to several destinations goes to each in turn; one failing
+An item backed up to several repositories goes to each in turn; one failing
 doesn't stop the others, and the item fails, naming which.
 
 ## The recovery secret
 
 `recoveryKeyFile` is added to every repository as a second key. The
-passwords made for the destinations live on the host; if the host is lost,
+passwords made for the repositories live on the host; if the host is lost,
 so are they. With the recovery secret, every repository still opens:
 
 ```
@@ -109,6 +114,54 @@ restic -r /mnt/backup/restic -p recovery-secret.txt snapshots
 
 Keep a copy of it away from the host: printed, in a password manager, on a
 USB stick in a drawer. Without it set, there's a warning.
+
+## Restoring
+
+`backup-restore`, as root, puts an item back:
+
+```
+backup-restore documents
+```
+
+1. The latest scheduled backup of the item is restored into a working folder,
+   from the first repository that can be reached (`--from` to choose,
+   `--snapshot` for another one).
+2. What would change is shown, and you're asked. Without a terminal, nothing
+   happens unless `--yes` is given.
+3. **A safety backup of what's there now is taken first**, tagged
+   `pre-restore`, to the same repository, and its ID is printed. If it fails,
+   nothing is replaced. `--no-safety-backup` skips it.
+4. The item's `units` (and `stopUnits`) are stopped, the data is swapped in,
+   its `restore` step runs, and the units start again.
+
+**One run per item at a time.** A backup and a restore of the same item (or
+two restores) never overlap: whichever comes second says what it's waiting for
+and waits. A restore started during the item's backup still brings back the
+snapshot that was latest when you asked, not the one that backup is making; a
+backup started during a restore backs up the restored data. Other items aren't
+held up.
+
+Undoing a restore is restoring the safety backup:
+
+```
+backup-restore documents --snapshot 4f2a9c1e --no-safety-backup
+```
+
+Safety backups are kept for `safetyBackupRetention` (30 days), whatever the
+repository's retention.
+
+- **Files into a folder**, with nothing live touched: `--target /tmp/out`
+  for all of the item, `--path` (repeatable) for some of it:
+  `backup-restore documents --path /srv/documents/report.odt --target /tmp/out`.
+  To browse a repository, `restic mount` works too.
+- **A filtered item** (`include`, `exclude`, `maxFileSize`,
+  `excludeIfPresent`) holds only some of its files, so it's laid over what's
+  there: files the filters left out are neither restored nor deleted. An
+  unfiltered item's folders end up exactly as backed up.
+- **Every item**, after losing a host: with the config in place and the
+  repositories reachable (the recovery secret opens them, see above),
+  `backup-restore --all --yes --no-safety-backup` restores each item's latest
+  backup, job by job, and names any it couldn't.
 
 ## Jobs
 
@@ -133,20 +186,20 @@ a deploy, and a missed night shows as a stale backup in the metrics.
 
 | Unit | What it does |
 |---|---|
-| `backup-<item>.service` | Backs the item up to its destinations. |
+| `backup-<item>.service` | Backs the item up to its repositories. |
 | `backups-job-<job>.timer`, `.service` | Starts the job's items. |
-| `backups-init-<destination>.service` | Creates and opens the repository, adds the recovery key. Runs at boot. |
-| `backups-prune-<destination>.timer`, `.service` | Forgets by retention, prunes. |
-| `backups-check-<destination>.timer`, `.service` | Checks the repository. |
+| `backups-init-<repository>.service` | Creates and opens the repository, adds the recovery key. Runs at boot. |
+| `backups-prune-<repository>.timer`, `.service` | Forgets by retention, prunes. |
+| `backups-check-<repository>.timer`, `.service` | Checks the repository. |
 
-`journalctl -u backup-documents` is one item's history: each destination's
+`journalctl -u backup-documents` is one item's history: each repository's
 snapshot, new and changed files, data added, and time taken.
 `systemctl list-units 'backup-*'` shows what's running.
 
 ## Metrics
 
 With `metricsDir` set, each item writes its results there in the node
-exporter's textfile format, per destination:
+exporter's textfile format, per repository:
 
 | Metric | |
 |---|---|
@@ -156,7 +209,7 @@ exporter's textfile format, per destination:
 | `stratus_backup_duration_seconds` | How long the last successful run took. |
 | `stratus_backup_data_added_bytes` | What it added to the repository. |
 
-Each carries `item`, `tier` and `destination` labels.
+Each carries `item`, `tier` and `repository` labels.
 
 ## Options
 
@@ -165,20 +218,21 @@ Each carries `item`, `tier` and `destination` labels.
 | `enable` | `false` | Turn backups on. |
 | `package` | `pkgs.restic` | restic. |
 | `recoveryKeyFile` | `null` | The recovery secret, added to every repository. |
-| `keysDir` | `/var/lib/stratus-backups/keys` | Passwords made for destinations. |
+| `keysDir` | `/var/lib/stratus-backups/keys` | Passwords made for repositories. |
 | `stateDir` | `/var/lib/stratus-backups` | Staging and each item's last results. |
+| `safetyBackupRetention` | `"30d"` | How long a restore's safety backups are kept. |
 | `metricsDir` | `null` | Where results are written as metrics. |
-| `destinations.<name>.repository` | required | The repository's folder. |
-| `destinations.<name>.passwordFile` | made in `keysDir` | The repository's password. |
-| `destinations.<name>.mountPoint` | from `fileSystems` | Where its disk is mounted. |
-| `destinations.<name>.retention.within` | `"30d"` | Keep every snapshot this recent. |
-| `destinations.<name>.retention.daily` | `null` | Last of this many days. |
-| `destinations.<name>.retention.weekly` | `null` | Last of this many weeks. |
-| `destinations.<name>.retention.monthly` | `6` | Last of this many months. |
-| `destinations.<name>.retention.yearly` | `null` | Last of this many years. |
-| `destinations.<name>.prune.schedule` | Sundays 05:00 | When to forget and prune. |
-| `destinations.<name>.check.schedule` | the 8th, 06:00 | When to check. |
-| `destinations.<name>.check.readDataSubset` | `"5%"` | Data read back per check. |
+| `repositories.<name>.path` | required | The repository's folder. |
+| `repositories.<name>.passwordFile` | made in `keysDir` | The repository's password. |
+| `repositories.<name>.mountPoint` | from `fileSystems` | Where its disk is mounted. |
+| `repositories.<name>.retention.within` | `"30d"` | Keep every snapshot this recent. |
+| `repositories.<name>.retention.daily` | `null` | Last of this many days. |
+| `repositories.<name>.retention.weekly` | `null` | Last of this many weeks. |
+| `repositories.<name>.retention.monthly` | `6` | Last of this many months. |
+| `repositories.<name>.retention.yearly` | `null` | Last of this many years. |
+| `repositories.<name>.prune.schedule` | Sundays 05:00 | When to forget and prune. |
+| `repositories.<name>.check.schedule` | the 8th, 06:00 | When to check. |
+| `repositories.<name>.check.readDataSubset` | `"5%"` | Data read back per check. |
 | `items.<name>.paths` | `[ ]` | What's backed up. |
 | `items.<name>.prepare` | `""` | Shell run first, writing into `$BACKUP_STAGING`. |
 | `items.<name>.tier` | `"standard"` | `critical`, `standard` or `bulk`. |
@@ -186,8 +240,10 @@ Each carries `item`, `tier` and `destination` labels.
 | `items.<name>.include` | `[ ]` | Only files matching these. |
 | `items.<name>.maxFileSize` | `null` | Larger files left out. |
 | `items.<name>.excludeIfPresent` | `[ ]` | Folders with this file left out. |
+| `items.<name>.restore` | `""` | Shell run after a restore, loading `$BACKUP_STAGING`. |
+| `items.<name>.units` | `[ ]` | Stopped while the item is restored. |
 | `items.<name>.stopUnits` | `[ ]` | Stopped during the backup. |
-| `items.<name>.destinations` | every destination | Where it goes. |
+| `items.<name>.repositories` | every repository | Where it goes. |
 | `items.<name>.job` | `"nightly"` | Which schedule runs it. |
 | `jobs.<name>.schedule` | 02:00 daily | When it runs. |
 | `jobs.<name>.randomizedDelay` | `"0"` | Random delay per start. |
