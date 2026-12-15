@@ -141,6 +141,11 @@ else under `/var/lib`. Prometheus's and Alertmanager's are bind-mounted to
 their usual place inside their own units only. Their own settings stay on
 `services.prometheus` and `services.grafana`.
 
+With [backups](backups.md#what-stratus-backs-up) on, Grafana's database (the
+`grafana` item) and Alertmanager's silences (`alertmanager`) are backed up.
+The metrics history isn't, unless `services.stratus.backups.items.prometheus.enable
+= true`.
+
 ## Options
 
 | Option | Default | |

@@ -6,14 +6,14 @@ Every option under `services.stratus.backups`, grouped by the file that declares
 
 | File | Options | Units and commands |
 |---|---|---|
-| [generic](#generic) | 0 | 10 |
-| [generic/options](#genericoptions) | 36 | 0 |
+| [generic](#generic) | 0 | 15 |
+| [generic/options](#genericoptions) | 37 | 0 |
 
 ## generic
 
 [`modules/backups/generic/default.nix`](../../modules/backups/generic/default.nix)
 
-Makes `backup-documents.service`, `backups-check-usb.service`, `backups-check-usb.timer`, `backups-init-usb.service`, `backups-job-nightly.service`, `backups-job-nightly.timer`, `backups-prune-usb.service`, `backups-prune-usb.timer`, `backup-restore` (command), `restic` (command).
+Makes `backup-alertmanager.service`, `backup-authentik.service`, `backup-documents.service`, `backup-grafana.service`, `backup-ntfy.service`, `backup-stratus.service`, `backups-check-usb.service`, `backups-check-usb.timer`, `backups-init-usb.service`, `backups-job-nightly.service`, `backups-job-nightly.timer`, `backups-prune-usb.service`, `backups-prune-usb.timer`, `backup-restore` (command), `restic` (command).
 
 ## generic/options
 
@@ -37,6 +37,15 @@ items one after another, and one failing never stops the next.
 
 - Type: attribute set of (submodule)
 - Default: `{ }`
+
+### `items.<name>.enable`
+
+Whether the item is backed up. `false` keeps it declared
+but leaves it out: no unit, not in any job, not restorable
+by `backup-restore`.
+
+- Type: boolean
+- Default: `true`
 
 ### `items.<name>.exclude`
 

@@ -279,15 +279,20 @@ pkgs.testers.runNixOSTest {
         machine.succeed("systemctl start backup-music.service")
         assert len(snapshots("disk", "/mnt/disk/restic", "music")) == 2
 
-    with subtest("a password is never replaced"):
+    with subtest("a password is never replaced; a lost one is made again with the recovery secret"):
         machine.succeed(f"cp {keys}/local /root/local-key")
         machine.succeed(f": >{keys}/local")
         machine.fail("systemctl restart backups-init-local.service")
         assert "is empty" in machine.succeed("journalctl -u backups-init-local.service")
+        # Gone, as on a rebuilt host: a new one, added with the recovery secret.
         machine.succeed(f"rm {keys}/local")
-        machine.fail("systemctl restart backups-init-local.service")
-        machine.fail(f"test -e {keys}/local")
-        assert "is gone" in machine.succeed("journalctl -u backups-init-local.service")
+        machine.succeed("systemctl restart backups-init-local.service")
+        assert "added with the recovery secret" in machine.succeed("journalctl -u backups-init-local.service")
+        assert machine.succeed(f"stat -c '%a %U' {keys}/local").strip() == "600 root"
+        machine.fail(f"cmp -s {keys}/local /root/local-key")
+        restic("local", "/var/lib/backup-local", "cat config")
+        # The old password still opens it: nothing was replaced.
+        restic("local", "/var/lib/backup-local", "cat config", password="/root/local-key")
         machine.succeed(f"cp /root/local-key {keys}/local")
         machine.succeed("systemctl restart backups-init-local.service")
 
@@ -309,6 +314,13 @@ pkgs.testers.runNixOSTest {
         out = machine.fail("backup-restore app </dev/null 2>&1")
         assert "--yes" in out, out
         assert read("/srv/app/files/a") == "v2" and read("/srv/app/db/value") == "v2"
+        # Showing what would change creates nothing either: a folder that's
+        # gone stays gone (a root-owned folder would lock the app out of it).
+        machine.succeed("mv /srv/app/files /srv/app/files.away")
+        out = machine.fail("backup-restore app </dev/null 2>&1")
+        assert "/srv/app/files: + a" in out, out
+        machine.fail("test -e /srv/app/files")
+        machine.succeed("mv /srv/app/files.away /srv/app/files")
 
     with subtest("restore: a safety backup first, the units stopped and started, the data and dump back"):
         before = starts()

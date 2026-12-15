@@ -21,6 +21,7 @@ in
     ./options.nix
     ./sso.nix
     ./monitoring.nix
+    ./backup.nix
   ];
 
   config = mkIf cfg.enable {

@@ -216,6 +216,16 @@ in
       type = types.attrsOf (
         types.submodule {
           options = {
+            enable = mkOption {
+              type = types.bool;
+              default = true;
+              description = ''
+                Whether the item is backed up. `false` keeps it declared
+                but leaves it out: no unit, not in any job, not restorable
+                by `backup-restore`.
+              '';
+            };
+
             paths = mkOption {
               type = types.listOf absolute;
               default = [ ];

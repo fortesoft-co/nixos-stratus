@@ -21,6 +21,7 @@
 with lib;
 let
   cfg = config.services.stratus.backups;
+  items = filterAttrs (_: i: i.enable) cfg.items;
 
   script = ./backup.py;
   python = pkgs.python3.interpreter;
@@ -92,7 +93,7 @@ let
 
   # Every item, for backup-restore.
   allSpec = specFile "restore" "all" {
-    items = mapAttrs itemData cfg.items;
+    items = mapAttrs itemData items;
     order = concatMap itemsOf (attrNames cfg.jobs);
   };
 
@@ -116,7 +117,7 @@ let
   repoPaths = item: map (d: cfg.repositories.${d}.path) item.repositories;
 
   # A job's items in a fixed order (by name), each after the one before.
-  itemsOf = job: sort lessThan (attrNames (filterAttrs (_: i: i.job == job) cfg.items));
+  itemsOf = job: sort lessThan (attrNames (filterAttrs (_: i: i.job == job) items));
   previous =
     name: item:
     let
@@ -148,16 +149,16 @@ let
   };
 
   badNames = filter (n: builtins.match "[a-z0-9][a-z0-9-]*" n == null) (
-    attrNames cfg.items ++ attrNames cfg.repositories ++ attrNames cfg.jobs
+    attrNames items ++ attrNames cfg.repositories ++ attrNames cfg.jobs
   );
   unknownRepos = unique (
-    concatMap (i: filter (d: !(cfg.repositories ? ${d})) i.repositories) (attrValues cfg.items)
+    concatMap (i: filter (d: !(cfg.repositories ? ${d})) i.repositories) (attrValues items)
   );
   unknownJobs = unique (
-    filter (j: !(cfg.jobs ? ${j})) (map (i: i.job) (attrValues cfg.items))
+    filter (j: !(cfg.jobs ? ${j})) (map (i: i.job) (attrValues items))
   );
-  noRepos = attrNames (filterAttrs (_: i: i.repositories == [ ]) cfg.items);
-  noPaths = attrNames (filterAttrs (_: i: i.paths == [ ] && i.prepare == "") cfg.items);
+  noRepos = attrNames (filterAttrs (_: i: i.repositories == [ ]) items);
+  noPaths = attrNames (filterAttrs (_: i: i.paths == [ ] && i.prepare == "") items);
 in
 {
   imports = [ ./options.nix ];
@@ -231,7 +232,7 @@ in
           restartIfChanged = false;
           script = run "item" (itemSpec name item);
         })
-      ) cfg.items)
+      ) items)
 
       (mapAttrs' (
         name: _:

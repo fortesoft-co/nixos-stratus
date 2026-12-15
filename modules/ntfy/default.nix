@@ -106,6 +106,7 @@ in
   imports = [
     ./options.nix
     ./monitoring.nix
+    ./backup.nix
   ];
 
   config = mkIf cfg.enable (mkMerge [

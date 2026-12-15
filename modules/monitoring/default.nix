@@ -98,6 +98,7 @@ in
   imports = [
     ./options.nix
     ./watches.nix
+    ./backup.nix
     # Its alerts go out through ntfy's alerts account, so its options are
     # here (the app itself stays off unless enabled).
     ../ntfy

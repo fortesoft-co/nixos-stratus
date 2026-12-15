@@ -108,6 +108,10 @@ Its folder is `ntfy/` in the foundation's
 [`stateDir`](foundation.md#where-state-is-kept) when that's set, else
 `/var/lib/ntfy-sh`. ntfy's own settings stay on `services.ntfy-sh.settings`.
 
+With [backups](backups.md#what-stratus-backs-up) on, the `ntfy` item keeps its
+accounts, tokens and access (`user.db`), copied while ntfy runs. Messages and
+attachments aren't backed up: they expire within hours.
+
 **iPhones:** without Apple's push service, iOS only checks for messages now and
 then. ntfy can relay a wake-up through ntfy.sh, which then sees each message's
 ID, not its content: `services.ntfy-sh.settings.upstream-base-url =

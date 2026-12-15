@@ -87,6 +87,7 @@
           ntfy = import ./tests/ntfy.nix { inherit pkgs self; };
           monitoring = import ./tests/monitoring.nix { inherit pkgs self; };
           backups = import ./tests/backups.nix { inherit pkgs self; };
+          backups-apps = import ./tests/backups-apps.nix { inherit pkgs self; };
         };
     };
 }

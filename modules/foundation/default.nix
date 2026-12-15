@@ -24,10 +24,13 @@ in
   imports = [
     ./options.nix
     ./secrets.nix
-    # Monitoring's and ntfy's options, so every app can say what it would
-    # have watched and where its alerts go; each is its own module.
+    ./backup.nix
+    # Monitoring's, ntfy's and backups' options, so every app can say what
+    # it would have watched, where its alerts go and what it backs up;
+    # each is its own module.
     ../monitoring/options.nix
     ../ntfy/options.nix
+    ../backups/generic/options.nix
   ];
 
   config = mkIf cfg.enable (mkMerge [

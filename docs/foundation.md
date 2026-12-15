@@ -97,7 +97,7 @@ delete the file to have a new one made. A path you set yourself (say
 nothing is made for it.
 
 Back `secrets.dir` up with the rest of the host's state: a new secret key signs
-everyone out.
+everyone out. With [backups](backups.md) on, it is: the `stratus` item.
 
 Passwords people type, and API tokens for services outside the host, always
 come from you.
@@ -122,6 +122,10 @@ services.stratus.stateDir = "/srv/stratus";
 A reinstalled host with the same config and this path finds everything again.
 The disk must be mounted by the host; the services wait for it. Without
 `stateDir`, each is in its usual place under `/var/lib`.
+
+With [backups](backups.md#what-stratus-backs-up) on, the foundation's state is
+backed up as two items: `stratus` (the generated secrets and app-access state)
+and `authentik` (Authentik's database, dumped while it runs, and its files).
 
 ## Signing in as admin
 

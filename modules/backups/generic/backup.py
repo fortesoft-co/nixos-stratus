@@ -106,6 +106,23 @@ def init(spec, d):
         os.makedirs(repo, mode=0o700, exist_ok=True)
         restic(spec, d, "init", "--repository-version", "2")
         log(f"{d['name']}: created {repo}")
+    elif not os.path.exists(pw) and d["generated"] and d["recoveryKeyFile"]:
+        # A host rebuilt from its config: the repository survived, its
+        # password didn't. The recovery secret opens it and adds a new one.
+        rk = d["recoveryKeyFile"]
+        if not os.path.isfile(rk):
+            raise DestError(f"{d['name']}: {pw} is gone and the recovery secret {rk} doesn't exist")
+        tmp = pw + ".new"
+        try:
+            make_password(tmp)
+            r = restic(spec, d, "key", "add", "--new-password-file", tmp, password=rk, capture=True, check=False)
+            if r.returncode != 0:
+                raise DestError(f"{d['name']}: {pw} is gone, and the recovery secret doesn't open {repo}: {r.stderr.strip()}")
+            os.rename(tmp, pw)
+        finally:
+            if os.path.exists(tmp):
+                os.unlink(tmp)
+        log(f"{d['name']}: {pw} was gone; a new password was made and added with the recovery secret")
     elif not os.path.exists(pw):
         raise DestError(
             f"{d['name']}: {repo} exists but its password file {pw} is gone. A new one is never made"
@@ -410,6 +427,13 @@ def rsync(src, dst, delete, dry):
         args.append("--delete")
     if dry:
         args += ["-n", "-i"]
+        # Showing what would change touches nothing: a destination that
+        # isn't there yet is all new.
+        if not os.path.lexists(dst):
+            if not os.path.isdir(src):
+                return [f"+ {os.path.basename(src)}"]
+            return [f"+ {os.path.relpath(os.path.join(root, f), src)}"
+                    for root, _, fs in os.walk(src) for f in fs] or ["+ (empty folder)"]
     if os.path.isdir(src):
         src, dst = src.rstrip("/") + "/", dst.rstrip("/") + "/"
         os.makedirs(dst, exist_ok=True)
@@ -508,35 +532,43 @@ def _restore_item(spec, item, d, snap, yes, safety):
 def restore(spec, argv):
     import argparse
 
-    ap = argparse.ArgumentParser(prog="backup-restore", description="Restore a backed-up item.")
-    ap.add_argument("item", nargs="?", help="the item to restore")
+    ap = argparse.ArgumentParser(prog="backup-restore", description="Restore backed-up items.")
+    ap.add_argument("items", nargs="*", metavar="item", help="the items to restore, in this order")
     ap.add_argument("--all", action="store_true", help="every item, in order (disaster recovery)")
-    ap.add_argument("--snapshot", default="latest", help="snapshot ID (default: the latest backup)")
+    ap.add_argument("--snapshot", default="latest", help="snapshot ID (default: the latest backup); one item only")
     ap.add_argument("--from", dest="from_", metavar="REPOSITORY", help="repository to restore from")
-    ap.add_argument("--path", action="append", default=[], help="only this path, into --target, nothing live touched")
-    ap.add_argument("--target", help="restore into this folder instead, nothing live touched")
+    ap.add_argument("--path", action="append", default=[], help="only this path, into --target, nothing live touched; one item only")
+    ap.add_argument("--target", help="restore into this folder instead, nothing live touched; one item only")
     ap.add_argument("--yes", action="store_true", help="don't ask before replacing data")
     ap.add_argument("--no-safety-backup", action="store_true", help="don't back up what's there first")
     a = ap.parse_args(argv)
     if os.geteuid() != 0:
         fail("backup-restore runs as root")
-    if a.all == bool(a.item):
-        fail("name one item, or --all")
+    if a.all == bool(a.items):
+        fail("name the items to restore, or --all")
 
     items = spec["items"]
-    if a.all:
+    for name in a.items:
+        if name not in items:
+            fail(f"no item {name} (items: {', '.join(sorted(items))})")
+
+    if a.all or len(a.items) > 1:
+        names = spec["order"] if a.all else list(dict.fromkeys(a.items))
         if a.path or a.target or a.snapshot != "latest":
-            fail("--all restores the latest backup of every item, in place")
+            fail("several items restore the latest backup of each, in place: --snapshot, --path and --target take one item")
         if not a.yes:
             if not sys.stdin.isatty():
                 fail("nothing replaced; run again with --yes to go ahead")
-            if input(f"Replace the data of {len(items)} items with their latest backups? [y/N] ").strip().lower() not in ("y", "yes"):
+            if input(f"Replace the data of {len(names)} items ({', '.join(names)}) with their latest backups? [y/N] ").strip().lower() not in ("y", "yes"):
                 fail("nothing replaced")
         failed = []
-        for name in spec["order"]:
+        for name in names:
             item = items[name]
             try:
-                d = source(item, a.from_ if a.from_ in item["repositories"] else None)
+                from_ = a.from_ if a.from_ in item["repositories"] else None
+                if a.from_ and not a.all and not from_:
+                    raise RestoreError(f"{name} isn't backed up to {a.from_} (it goes to {', '.join(item['repositories'])})")
+                d = source(item, from_)
                 restore_item(spec, item, d, snapshot(spec, item, d, "latest"), True, not a.no_safety_backup)
             except (RestoreError, DestError) as e:
                 print(str(e), file=sys.stderr, flush=True)
@@ -545,9 +577,7 @@ def restore(spec, argv):
             fail(f"not restored: {', '.join(failed)}")
         return
 
-    if a.item not in items:
-        fail(f"no item {a.item} (items: {', '.join(sorted(items))})")
-    item = items[a.item]
+    item = items[a.items[0]]
     try:
         d = source(item, a.from_)
         snap = snapshot(spec, item, d, a.snapshot)

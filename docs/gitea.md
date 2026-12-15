@@ -78,6 +78,13 @@ nginx sets no size limit and doesn't buffer requests. Cloudflare's tunnel does
 limit request size (100 MB on its free plan), so push large files from the LAN
 or over SSH.
 
+## Backups
+
+With [backups](backups.md#what-stratus-backs-up) on, Gitea is the `gitea` item:
+its folder (repositories, LFS objects, attachments), folders moved out of it,
+and a copy of its database made while Gitea runs (SQLite, or PostgreSQL when
+this host made the database). `backup-restore gitea` puts all of it back.
+
 ## Moving an existing Gitea over
 
 - Keep `sso.name` if you already have an OIDC login source: accounts belong to

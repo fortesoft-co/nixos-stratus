@@ -27,14 +27,54 @@ Every night at 02:00, `backup-documents.service` backs `/srv/documents` up to
 the repository on the USB disk, which was created the first time it was
 needed.
 
-The part described here stands alone: it reads nothing from stratus's
-foundation or apps, so any NixOS host can import it
-(`modules/backups/generic` in this repository).
+With backups on, stratus's own state and every app that's on are items
+already (see [What stratus backs up](#what-stratus-backs-up)): a repository
+is all they need.
+
+The generic part stands alone: it reads nothing from stratus's foundation or
+apps, so any NixOS host can import it (`modules/backups/generic` in this
+repository).
+
+## What stratus backs up
+
+Each app that's on declares its items, backed up by the nightly job:
+
+| Item | What | Tier | How |
+|---|---|---|---|
+| `stratus` | The generated secrets, firn's app-access state | `critical` | Files |
+| `authentik` | Authentik's database and its files | `critical` | `pg_dump` |
+| `gitea` | Gitea's folder (repositories, LFS, attachments) and its database | `critical` | SQLite backup or `pg_dump` |
+| `ntfy` | Accounts, tokens and access (`user.db`) | `critical` | SQLite backup |
+| `grafana` | Grafana's database (people, preferences, what they made) | `critical` | SQLite backup |
+| `alertmanager` | Silences, and what was already notified | `standard` | Files |
+| `prometheus` | The metrics history: off unless turned on | `bulk` | Prometheus's snapshot |
+
+Databases are copied consistently while the apps run. Only Alertmanager is
+stopped, for the second its backup takes: it writes its silences to disk now
+and then and when it stops, so that's when the copy is current (Prometheus
+sends its alerts again meanwhile). Restoring stops the app, puts its data back, loads the copy, fixes
+the files' owner, and starts it again.
+
+Not backed up:
+
+- **ntfy's messages and attachments**: they expire within hours, and coming
+  back would replay old messages.
+- **The metrics history**, by default: big, changing all the time, and
+  collected again. `items.prometheus.enable = true` backs it up through
+  Prometheus's snapshot API (which turns on its admin API, on loopback like
+  the rest of it); the last backup's snapshot stays in Prometheus's folder
+  until the next one.
+- **Certificates**: they're issued again.
+- **A database stratus didn't make** (Authentik's or Gitea's on a server of
+  yours): only the app's files are backed up, and there's a warning.
+
+Turn any of them off with `items.<name>.enable = false`.
 
 ## Items
 
 An item is what's backed up together, in one snapshot:
 
+- **`enable`**: `false` keeps it declared but leaves it out.
 - **`paths`**: folders and files.
 - **`prepare`**: shell run first, as root, to make something safe to copy,
   such as a database dump. It writes into `$BACKUP_STAGING`, which is emptied
@@ -88,9 +128,10 @@ when the repository is created, root-only, and never replaced.
   if it mounts mid-backup.
 - **A repository is only created in a new or empty folder.** A folder with
   other things in it and no repository is refused.
-- **An existing repository never gets a new password.** If its password file
-  is gone or empty, the unit fails and says how to add one back with the
-  recovery secret.
+- **An existing repository never gets its password replaced.** On a rebuilt
+  host, a password stratus made and lost is made again, and added to the
+  repository with the recovery secret. Any other missing or empty password
+  file fails the unit, which says how to add one back.
 - **Old snapshots are forgotten by `retention`**, per item: every snapshot of
   the last `within` (30 days), and the last of each of `monthly` months (6),
   with `daily`, `weekly` and `yearly` available. Then the unused data is
@@ -114,6 +155,10 @@ restic -r /mnt/backup/restic -p recovery-secret.txt snapshots
 
 Keep a copy of it away from the host: printed, in a password manager, on a
 USB stick in a drawer. Without it set, there's a warning.
+
+On a host rebuilt from its config, the repositories' made passwords are
+gone; with the recovery secret in place, each repository gets a new one at
+boot, added with the recovery secret, and backups and restores carry on.
 
 ## Restoring
 
@@ -158,10 +203,19 @@ repository's retention.
   `excludeIfPresent`) holds only some of its files, so it's laid over what's
   there: files the filters left out are neither restored nor deleted. An
   unfiltered item's folders end up exactly as backed up.
-- **Every item**, after losing a host: with the config in place and the
-  repositories reachable (the recovery secret opens them, see above),
-  `backup-restore --all --yes --no-safety-backup` restores each item's latest
-  backup, job by job, and names any it couldn't.
+- **Several items**: `backup-restore grafana alertmanager` restores the
+  latest backup of each, in that order, and names any it couldn't.
+- **Every item**, after losing a host: see below.
+
+### After losing the host
+
+1. Install the host from the same config, with the recovery secret where
+   `recoveryKeyFile` says and the repository's disk mounted.
+2. Let it boot: the apps start empty, with new secrets, and each repository
+   gets a new password, added with the recovery secret.
+3. `backup-restore --all --yes --no-safety-backup` restores each item's
+   latest backup, job by job, and names any it couldn't. The secrets come
+   back too, and everything using them restarts on them.
 
 ## Jobs
 
@@ -233,6 +287,7 @@ Each carries `item`, `tier` and `repository` labels.
 | `repositories.<name>.prune.schedule` | Sundays 05:00 | When to forget and prune. |
 | `repositories.<name>.check.schedule` | the 8th, 06:00 | When to check. |
 | `repositories.<name>.check.readDataSubset` | `"5%"` | Data read back per check. |
+| `items.<name>.enable` | `true` | Whether it's backed up. |
 | `items.<name>.paths` | `[ ]` | What's backed up. |
 | `items.<name>.prepare` | `""` | Shell run first, writing into `$BACKUP_STAGING`. |
 | `items.<name>.tier` | `"standard"` | `critical`, `standard` or `bulk`. |
