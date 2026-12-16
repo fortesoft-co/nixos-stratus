@@ -13,7 +13,7 @@ let
   exporters = config.services.prometheus.exporters;
   d = import ./dashboards.nix { inherit lib pkgs; };
 
-  textfileDir = "/run/stratus-monitoring/textfile";
+  inherit (cfg) textfileDir;
 
   local = job: port: {
     job_name = job;
@@ -57,8 +57,7 @@ in
         host = {
           scrapeConfigs = [ (local "node" exporters.node.port) ];
           rules = [
-            (rule "DiskSpaceLow" "warning" "${fsFree} < 0.10" "10m"
-              "{{ $labels.mountpoint }} is over 90% full"
+            (rule "DiskSpaceLow" "warning" "${fsFree} < 0.10" "10m" "{{ $labels.mountpoint }} is over 90% full"
               "{{ $labels.mountpoint }} on {{ $labels.instance }} has {{ $value | humanizePercentage }} free."
             )
             (rule "DiskSpaceCritical" "critical" "${fsFree} < 0.05" "5m"
@@ -71,7 +70,8 @@ in
               "{{ $labels.mountpoint }} fills up within a day"
               "At the last six hours' rate, {{ $labels.mountpoint }} on {{ $labels.instance }} is full within 24 hours."
             )
-            (rule "MemoryLow" "warning" "node_memory_MemAvailable_bytes / node_memory_MemTotal_bytes < 0.10" "10m"
+            (rule "MemoryLow" "warning" "node_memory_MemAvailable_bytes / node_memory_MemTotal_bytes < 0.10"
+              "10m"
               "Memory is running out"
               "{{ $labels.instance }} has {{ $value | humanizePercentage }} of its memory available."
             )
@@ -130,7 +130,11 @@ in
                     value = 0.9;
                   }
                 ];
-                queries = [ { expr = ''1 - node_filesystem_avail_bytes{mountpoint="/"} / node_filesystem_size_bytes{mountpoint="/"}''; } ];
+                queries = [
+                  {
+                    expr = ''1 - node_filesystem_avail_bytes{mountpoint="/"} / node_filesystem_size_bytes{mountpoint="/"}'';
+                  }
+                ];
               })
               (d.stat {
                 title = "Failed units";
@@ -370,11 +374,15 @@ in
         certificates = {
           # Read by the node exporter's textfile collector (host).
           rules = [
-            (rule "CertificateExpiring" "warning" "stratus_certificate_expiry_timestamp_seconds - time() < 14 * 86400" null
+            (rule "CertificateExpiring" "warning"
+              "stratus_certificate_expiry_timestamp_seconds - time() < 14 * 86400"
+              null
               "Certificate {{ $labels.name }} expires soon"
               "The certificate for {{ $labels.name }} expires in {{ $value | humanizeDuration }}; it should have been renewed by now."
             )
-            (rule "CertificateExpiringCritical" "critical" "stratus_certificate_expiry_timestamp_seconds - time() < 3 * 86400" null
+            (rule "CertificateExpiringCritical" "critical"
+              "stratus_certificate_expiry_timestamp_seconds - time() < 3 * 86400"
+              null
               "Certificate {{ $labels.name }} is about to expire"
               "The certificate for {{ $labels.name }} expires in {{ $value | humanizeDuration }}."
             )
@@ -427,15 +435,15 @@ in
             (local "grafana" cfg.ports.grafana)
           ];
           rules = [
-            (rule "TargetDown" "warning" "up == 0" "5m"
-              "{{ $labels.job }} doesn't answer"
+            (rule "TargetDown" "warning" "up == 0" "5m" "{{ $labels.job }} doesn't answer"
               "Prometheus hasn't reached {{ $labels.job }} at {{ $labels.instance }} for 5 minutes."
             )
             (rule "RulesFailing" "warning" "increase(prometheus_rule_evaluation_failures_total[10m]) > 0" null
               "Alert rules fail to run"
               "Rules in {{ $labels.rule_group }} failed to evaluate; Prometheus's log says why."
             )
-            (rule "NotificationsFailing" "warning" "increase(alertmanager_notifications_failed_total[10m]) > 0" null
+            (rule "NotificationsFailing" "warning" "increase(alertmanager_notifications_failed_total[10m]) > 0"
+              null
               "Alerts aren't getting out"
               "Alertmanager failed to send to {{ $labels.integration }}; its log says why."
             )
@@ -474,7 +482,9 @@ in
                 title = "Prometheus's disk";
                 unit = "bytes";
                 width = 12;
-                queries = [ { expr = "prometheus_tsdb_storage_blocks_bytes + prometheus_tsdb_wal_storage_size_bytes"; } ];
+                queries = [
+                  { expr = "prometheus_tsdb_storage_blocks_bytes + prometheus_tsdb_wal_storage_size_bytes"; }
+                ];
               })
               (d.timeseries {
                 title = "Notifications sent";

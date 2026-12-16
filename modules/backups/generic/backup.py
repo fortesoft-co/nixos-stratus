@@ -378,14 +378,101 @@ def backup_item(spec, item, repos, kind):
     return results
 
 
-def write_metrics(spec, item, results):
-    state_file = os.path.join(spec["stateDir"], "items", f"{item['name']}.json")
-    os.makedirs(os.path.dirname(state_file), mode=0o700, exist_ok=True)
+UNITS = {"y": 365 * 86400, "m": 30 * 86400, "w": 7 * 86400, "d": 86400, "h": 3600}
+
+
+def seconds(duration):
+    """90d, 1y6m, 36h: as systemd-free arithmetic (a month is 30 days)."""
+    total, num = 0, ""
+    for c in duration:
+        if c.isdigit():
+            num += c
+        else:
+            total += int(num) * UNITS[c]
+            num = ""
+    return total
+
+
+def size_bytes(size):
+    """50M, 2G, 500: bytes, by 1024s."""
+    mult = {"k": 1, "m": 2, "g": 3, "t": 4}.get(size[-1].lower())
+    return int(size[:-1]) * 1024 ** mult if mult else int(size)
+
+
+def load_state(path):
     try:
-        with open(state_file) as f:
-            state = json.load(f)
+        with open(path) as f:
+            return json.load(f)
     except (OSError, ValueError):
-        state = {}
+        return {}
+
+
+def save_state(path, state):
+    os.makedirs(os.path.dirname(path), mode=0o700, exist_ok=True)
+    with open(path + ".tmp", "w") as f:
+        json.dump(state, f)
+    os.rename(path + ".tmp", path)
+
+
+def write_prom(spec, filename, metrics):
+    """metrics: [(name, help, [(labels, value)])], written atomically into
+    metricsDir for the node exporter's textfile collector."""
+    mdir = spec["metricsDir"]
+    if not mdir:
+        return
+    os.makedirs(mdir, exist_ok=True)
+    lines = []
+    for name, help_, samples in metrics:
+        lines += [f"# HELP {name} {help_}", f"# TYPE {name} gauge"]
+        for labels, value in samples:
+            if value is None:
+                continue
+            value = int(value) if isinstance(value, bool) else value
+            text = ",".join(f'{k}="{v}"' for k, v in labels.items())
+            lines.append(f"{name}{{{text}}} {value}")
+    out = os.path.join(mdir, filename)
+    with open(out + ".tmp", "w") as f:
+        f.write("\n".join(lines) + "\n")
+    # Read by the metrics collector, which runs as its own user.
+    os.chmod(out + ".tmp", 0o644)
+    os.rename(out + ".tmp", out)
+
+
+def item_state_file(spec, name):
+    return os.path.join(spec["stateDir"], "items", f"{name}.json")
+
+
+def write_item_prom(spec, item, state):
+    labels = lambda r: {"item": item["name"], "tier": item["tier"], "repository": r}
+    per_repo = lambda key: [(labels(r), s.get(key)) for r, s in sorted(state.items())]
+    write_prom(spec, f"backup-{item['name']}.prom", [
+        ("stratus_backup_last_success_timestamp_seconds", "When the item last backed up to the repository.", per_repo("lastSuccess")),
+        ("stratus_backup_last_run_timestamp_seconds", "When the item last ran for the repository.", per_repo("lastRun")),
+        ("stratus_backup_last_run_success", "Whether the last run worked (1) or not (0).", per_repo("ok")),
+        ("stratus_backup_duration_seconds", "How long the last successful backup took.", per_repo("duration")),
+        ("stratus_backup_data_added_bytes", "Data the last successful backup added to the repository.", per_repo("dataAdded")),
+        ("stratus_backup_declared_timestamp_seconds", "Since when the item has been backed up to the repository.", per_repo("firstSeen")),
+        ("stratus_backup_stale_after_seconds", "How old its last backup may get before it's stale.",
+         [({"item": item["name"], "tier": item["tier"]}, seconds(item["staleAfter"]))]),
+    ])
+
+
+def item_state(spec, item):
+    """The item's state per repository, each with the time it was first
+    declared, and none for repositories it no longer goes to."""
+    path = item_state_file(spec, item["name"])
+    state = load_state(path)
+    now = time.time()
+    for d in item["repos"]:
+        state.setdefault(d["name"], {}).setdefault("firstSeen", now)
+    for rname in list(state):
+        if rname not in item["repositories"]:
+            del state[rname]
+    return path, state
+
+
+def write_metrics(spec, item, results):
+    path, state = item_state(spec, item)
     now = time.time()
     for rname, (ok, summary, duration) in results.items():
         s = state.setdefault(rname, {})
@@ -395,38 +482,73 @@ def write_metrics(spec, item, results):
             s["lastSuccess"] = now
             s["duration"] = duration
             s["dataAdded"] = summary.get("data_added", 0)
-    for rname in list(state):
-        if rname not in item["repositories"]:
-            del state[rname]
-    tmp = state_file + ".tmp"
-    with open(tmp, "w") as f:
-        json.dump(state, f)
-    os.rename(tmp, state_file)
+    save_state(path, state)
+    write_item_prom(spec, item, state)
 
-    mdir = spec["metricsDir"]
-    if not mdir:
+
+def repo_state_file(spec, name):
+    return os.path.join(spec["stateDir"], "repos", f"{name}.json")
+
+
+def measure(spec, d):
+    """The repository's size, recorded: a local one's files, a remote one
+    by restic (the data its snapshots use)."""
+    try:
+        mounted(d)
+        if d["local"]:
+            total = 0
+            for root, _, files in os.walk(d["repository"]):
+                for f in files:
+                    with contextlib.suppress(OSError):
+                        total += os.lstat(os.path.join(root, f)).st_size
+        else:
+            out = restic(spec, d, "stats", "--mode", "raw-data", "--json", capture=True).stdout
+            total = json.loads(out)["total_size"]
+    except (DestError, ValueError, KeyError) as e:
+        print(f"{d['name']}: size not measured: {e}", file=sys.stderr, flush=True)
         return
-    os.makedirs(mdir, exist_ok=True)
-    lines = []
-    for metric, key, help_ in [
-        ("last_success_timestamp_seconds", "lastSuccess", "When the item last backed up to the repository."),
-        ("last_run_timestamp_seconds", "lastRun", "When the item last ran for the repository."),
-        ("last_run_success", "ok", "Whether the last run worked (1) or not (0)."),
-        ("duration_seconds", "duration", "How long the last successful backup took."),
-        ("data_added_bytes", "dataAdded", "Data the last successful backup added to the repository."),
-    ]:
-        name = f"stratus_backup_{metric}"
-        lines += [f"# HELP {name} {help_}", f"# TYPE {name} gauge"]
-        for rname, s in sorted(state.items()):
-            if key in s:
-                value = int(s[key]) if isinstance(s[key], bool) else s[key]
-                lines.append(f'{name}{{item="{item["name"]}",tier="{item["tier"]}",repository="{rname}"}} {value}')
-    out = os.path.join(mdir, f"backup-{item['name']}.prom")
-    with open(out + ".tmp", "w") as f:
-        f.write("\n".join(lines) + "\n")
-    # Read by the metrics collector, which runs as its own user.
-    os.chmod(out + ".tmp", 0o644)
-    os.rename(out + ".tmp", out)
+    path = repo_state_file(spec, d["name"])
+    state = load_state(path)
+    state.update({"size": total, "measured": time.time()})
+    save_state(path, state)
+    write_repo_prom(spec, d, state)
+
+
+def write_repo_prom(spec, d, state):
+    labels = {"repository": d["name"]}
+    write_prom(spec, f"backups-repo-{d['name']}.prom", [
+        ("stratus_backup_repository_size_bytes", "The repository's size, when last measured.", [(labels, state.get("size"))]),
+        ("stratus_backup_repository_budget_bytes", "The size the repository should stay under.",
+         [(labels, size_bytes(d["budget"]) if d.get("budget") else None)]),
+    ])
+
+
+def all_metrics(spec):
+    """Every metric file written again from the recorded state, and those
+    of items and repositories no longer declared removed."""
+    keep = set()
+    for item in spec["items"].values():
+        path, state = item_state(spec, item)
+        save_state(path, state)
+        write_item_prom(spec, item, state)
+        keep.add(f"backup-{item['name']}.prom")
+    for d in spec["repositories"].values():
+        state = load_state(repo_state_file(spec, d["name"]))
+        write_repo_prom(spec, d, state)
+        keep.add(f"backups-repo-{d['name']}.prom")
+        if d["from"]:
+            path = os.path.join(spec["stateDir"], "copies", f"{d['name']}.json")
+            cstate = load_state(path)
+            cstate.setdefault("firstSeen", time.time())
+            save_state(path, cstate)
+            write_copy_prom(spec, d, cstate)
+            keep.add(f"backups-copy-{d['name']}.prom")
+    mdir = spec["metricsDir"]
+    if mdir and os.path.isdir(mdir):
+        for f in os.listdir(mdir):
+            if (f.startswith("backup-") or f.startswith("backups-")) and f.endswith(".prom") and f not in keep:
+                os.unlink(os.path.join(mdir, f))
+    log(f"metrics written for {len(spec['items'])} items and {len(spec['repositories'])} repositories")
 
 
 def run_item(spec, item):
@@ -437,48 +559,39 @@ def run_item(spec, item):
         write_metrics(spec, item, {d["name"]: (False, {}, 0) for d in item["repos"]})
         fail(str(e))
     write_metrics(spec, item, results)
+    if spec["metricsDir"]:
+        for d in item["repos"]:
+            if results.get(d["name"], (False,))[0]:
+                measure(spec, d)
     failed = [n for n, (ok, _, _) in results.items() if not ok]
     if failed:
         fail(f"{item['name']}: failed for {', '.join(failed)}")
 
 
 def write_copy_metrics(spec, d, ok, duration):
-    state_file = os.path.join(spec["stateDir"], "copies", f"{d['name']}.json")
-    os.makedirs(os.path.dirname(state_file), mode=0o700, exist_ok=True)
-    try:
-        with open(state_file) as f:
-            state = json.load(f)
-    except (OSError, ValueError):
-        state = {}
+    path = os.path.join(spec["stateDir"], "copies", f"{d['name']}.json")
+    state = load_state(path)
     now = time.time()
+    state.setdefault("firstSeen", now)
     state.update({"lastRun": now, "ok": ok})
     if ok:
         state.update({"lastSuccess": now, "duration": duration})
-    with open(state_file + ".tmp", "w") as f:
-        json.dump(state, f)
-    os.rename(state_file + ".tmp", state_file)
+    save_state(path, state)
+    write_copy_prom(spec, d, state)
 
-    mdir = spec["metricsDir"]
-    if not mdir:
-        return
-    os.makedirs(mdir, exist_ok=True)
-    lines = []
-    for metric, key, help_ in [
-        ("last_success_timestamp_seconds", "lastSuccess", "When the copy into the repository last worked."),
-        ("last_run_timestamp_seconds", "lastRun", "When the copy into the repository last ran."),
-        ("last_run_success", "ok", "Whether the last copy worked (1) or not (0)."),
-        ("duration_seconds", "duration", "How long the last successful copy took."),
-    ]:
-        name = f"stratus_backup_copy_{metric}"
-        lines += [f"# HELP {name} {help_}", f"# TYPE {name} gauge"]
-        if key in state:
-            value = int(state[key]) if isinstance(state[key], bool) else state[key]
-            lines.append(f'{name}{{repository="{d["name"]}",from="{d["from"]["name"]}"}} {value}')
-    out = os.path.join(mdir, f"backups-copy-{d['name']}.prom")
-    with open(out + ".tmp", "w") as f:
-        f.write("\n".join(lines) + "\n")
-    os.chmod(out + ".tmp", 0o644)
-    os.rename(out + ".tmp", out)
+
+def write_copy_prom(spec, d, state):
+    labels = {"repository": d["name"], "from": d["from"]["name"]}
+    one = lambda key: [(labels, state.get(key))]
+    write_prom(spec, f"backups-copy-{d['name']}.prom", [
+        ("stratus_backup_copy_last_success_timestamp_seconds", "When the copy into the repository last worked.", one("lastSuccess")),
+        ("stratus_backup_copy_last_run_timestamp_seconds", "When the copy into the repository last ran.", one("lastRun")),
+        ("stratus_backup_copy_last_run_success", "Whether the last copy worked (1) or not (0).", one("ok")),
+        ("stratus_backup_copy_duration_seconds", "How long the last successful copy took.", one("duration")),
+        ("stratus_backup_copy_declared_timestamp_seconds", "Since when the repository has been a copy.", one("firstSeen")),
+        ("stratus_backup_copy_stale_after_seconds", "How long since its last copy before it's behind.",
+         [(labels, seconds(d["copyStaleAfter"]))]),
+    ])
 
 
 def copy(spec, d):
@@ -504,6 +617,8 @@ def copy(spec, d):
         write_copy_metrics(spec, d, False, 0)
         fail(str(e))
     write_copy_metrics(spec, d, True, time.time() - start)
+    if spec["metricsDir"]:
+        measure(spec, d)
     tiers = "every tier" if d["tiers"] == "all" else ", ".join(d["tiers"])
     log(f"{d['name']}: {copied} new snapshots copied from {src['name']} ({tiers}), {time.time() - start:.0f}s")
 
@@ -529,6 +644,8 @@ def prune(spec, d):
     restic(spec, d, "forget", "--group-by", "host,tags", "--tag", "pre-restore",
            "--keep-within", spec["preRestoreKeep"])
     restic(spec, d, *forget_args(d))
+    if spec["metricsDir"]:
+        measure(spec, d)
 
 
 class RestoreError(Exception):
@@ -747,9 +864,9 @@ def restore(spec, argv):
 
 
 def main():
-    modes = ("init", "item", "copy", "prune", "check", "restore")
+    modes = ("init", "item", "copy", "prune", "check", "restore", "metrics")
     if len(sys.argv) < 3 or sys.argv[1] not in modes:
-        fail("usage: backup.py init|item|copy|prune|check|restore SPEC.json [ARGS]")
+        fail("usage: backup.py init|item|copy|prune|check|restore|metrics SPEC.json [ARGS]")
     with open(sys.argv[2]) as f:
         spec = json.load(f)
     mode = sys.argv[1]
@@ -758,6 +875,8 @@ def main():
             init(spec, spec["repo"])
         elif mode == "item":
             run_item(spec, spec["item"])
+        elif mode == "metrics":
+            all_metrics(spec)
         elif mode == "copy":
             copy(spec, spec["repo"])
         elif mode == "prune":

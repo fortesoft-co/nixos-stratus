@@ -29,9 +29,10 @@ its alert rules, and its Grafana dashboard. stratus brings these:
 | `monitoring` | Prometheus, Alertmanager and Grafana themselves | something Prometheus collects from doesn't answer for 5 minutes; rules fail to run; alerts fail to get out |
 
 Each stratus app brings its own entry when it's on: `gitea` (people,
-repositories, issues, Gitea's memory and CPU) and `ntfy` (subscribers, messages
-published and refused). Their metrics are collected on loopback, never served
-through nginx.
+repositories, issues, Gitea's memory and CPU), `ntfy` (subscribers, messages
+published and refused) and `backups` (see [watching
+backups](backups.md#watched)). Their metrics are collected on loopback, never
+served through nginx.
 
 Turn any entry off, or add your own:
 
@@ -75,8 +76,8 @@ services.stratus.monitoring.watch = {
 A firing alert goes to ntfy like the host's own: to `alerts`, with every alert,
 and to its entry's app's topic, or else `alerts-host` (see [ntfy's
 alerts](ntfy.md#alerts)). `gitea`'s alerts go to `alerts-gitea`,
-`monitoring`'s to `alerts-monitoring`, and `host`'s, `disks`' and
-`certificates`' to `alerts-host`; an entry of yours goes to `alerts-host`
+`monitoring`'s to `alerts-monitoring`, `backups`' to `alerts-backups`, and
+`host`'s, `disks`' and `certificates`' to `alerts-host`; an entry of yours goes to `alerts-host`
 unless a route claims it. It's sent over loopback as `stratus_alerts`. Alerts
 of the same kind on the same thing come together, a firing one again every 12
 hours, and a last message when it clears.

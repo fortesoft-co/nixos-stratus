@@ -314,15 +314,46 @@ a deploy, and a missed night shows as a stale backup in the metrics.
 | `backups-copy-<repository>.timer`, `.service` | Copies snapshots into a copy. |
 | `backups-prune-<repository>.timer`, `.service` | Forgets by retention, prunes. None when `appendOnly`. |
 | `backups-check-<repository>.timer`, `.service` | Checks the repository. |
+| `backups-metrics.service` | Writes the metrics again, at boot and on changes (with `metricsDir`). |
 
 `journalctl -u backup-documents` is one item's history: each repository's
 snapshot, new and changed files, data added, and time taken.
 `systemctl list-units 'backup-*'` shows what's running.
 
+## Watched
+
+With stratus's [monitoring](monitoring.md) on, backups are watched, and their
+alerts go to their own ntfy topic, `alerts-backups` (and `alerts`, with every
+alert). Each signal says something the others don't:
+
+| What | When | From |
+|---|---|---|
+| An item, copy, prune or check failed, or a repository won't open | at once, with the journal; "working again" after the next success | firn's unit alerts |
+| An item is stale: no backup to a repository for its job's `staleAfter` (36 hours for `nightly`), counted from when it was declared if it never worked | within a minute | Prometheus: `BackupStale` |
+| A copy is behind: nothing copied for `copy.staleAfter` (36 hours) | within a minute | Prometheus: `BackupCopyBehind` |
+| A repository is over its `budget` | after the next backup, copy or prune measures it | Prometheus: `BackupOverBudget` |
+
+A failure that goes on becomes stale too: the second alert is the
+escalation. The Grafana "Backups" dashboard shows the time since each item's
+last backup and each copy, how long they take, what they add, and each
+repository's size against its budget.
+
+**Budgets are watched, not enforced.** restic can't cap a repository, and a
+copy stopped halfway is worse than one over budget: over budget, backups
+carry on, and the alert says so. Before giving an off-site repository a
+budget, its local source tells you roughly what to expect:
+`restic -r /mnt/backup/restic stats --mode raw-data --tag tier:critical`.
+
+```nix
+jobs.weekly.staleAfter = "8d";
+repositories.offsite.budget = "200G";
+```
+
 ## Metrics
 
-With `metricsDir` set, each item writes its results there in the node
-exporter's textfile format, per repository:
+With `metricsDir` set (stratus points it at its node exporter), each item
+writes its results there in the node exporter's textfile format, per
+repository:
 
 | Metric | |
 |---|---|
@@ -331,11 +362,21 @@ exporter's textfile format, per repository:
 | `stratus_backup_last_run_success` | 1 if the last run worked, 0 if not. |
 | `stratus_backup_duration_seconds` | How long the last successful run took. |
 | `stratus_backup_data_added_bytes` | What it added to the repository. |
+| `stratus_backup_declared_timestamp_seconds` | Since when it has gone to the repository. |
+| `stratus_backup_stale_after_seconds` | Its job's `staleAfter` (no `repository` label). |
 
 Each carries `item`, `tier` and `repository` labels. Copies write
 `stratus_backup_copy_last_success_timestamp_seconds`,
-`_last_run_timestamp_seconds`, `_last_run_success` and `_duration_seconds`,
-labelled `repository` and `from`.
+`_last_run_timestamp_seconds`, `_last_run_success`, `_duration_seconds`,
+`_declared_timestamp_seconds` and `_stale_after_seconds`, labelled
+`repository` and `from`. Each repository writes
+`stratus_backup_repository_size_bytes` (measured after each backup, copy and
+prune: a local one's files, a remote one's data as restic counts it) and,
+with a `budget`, `stratus_backup_repository_budget_bytes`.
+
+`backups-metrics.service` writes them all again at boot and whenever items or
+repositories change, so an item that never ran still shows, and the files of
+items no longer declared go.
 
 ## Options
 
@@ -357,6 +398,8 @@ labelled `repository` and `from`.
 | `repositories.<name>.copy.schedule` | 04:00 daily | When the copy runs. |
 | `repositories.<name>.appendOnly` | `offsite` | Never forgotten or pruned from the host. |
 | `repositories.<name>.limitUpload` | `null` | Upload cap, KiB/s. |
+| `repositories.<name>.budget` | `null` | The size it should stay under; watched. |
+| `repositories.<name>.copy.staleAfter` | `"36h"` | A copy is behind after this long. |
 | `repositories.<name>.passwordFile` | made in `keysDir` | The repository's password. |
 | `repositories.<name>.mountPoint` | from `fileSystems` | Where its disk is mounted. |
 | `repositories.<name>.retention.within` | `"30d"`; off the host `"90d"` | Keep every snapshot this recent. |
@@ -384,4 +427,5 @@ labelled `repository` and `from`.
 | `items.<name>.job` | `"nightly"` | Which schedule runs it. |
 | `jobs.<name>.schedule` | 02:00 daily | When it runs. |
 | `jobs.<name>.randomizedDelay` | `"0"` | Random delay per start. |
+| `jobs.<name>.staleAfter` | `"36h"` | Its items are stale after this long. |
 | `jobs.<name>.persistent` | `false` | Catch up a missed start at boot. |

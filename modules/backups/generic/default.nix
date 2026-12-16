@@ -46,6 +46,8 @@ let
     recoveryKeyFile = cfg.recoveryKeyFile;
     readDataSubset = d.check.readDataSubset;
     maxUnused = d.prune.maxUnused;
+    inherit (d) budget;
+    copyStaleAfter = d.copy.staleAfter;
     # A copy's source: created first, so the copy shares its chunking.
     from = if d.copyFrom != null then repoSpec d.copyFrom cfg.repositories.${d.copyFrom} else null;
   };
@@ -108,6 +110,7 @@ let
       ;
     prepare = prepareScript name item;
     restore = restoreScript name item;
+    staleAfter = cfg.jobs.${item.job}.staleAfter or "36h";
     repos = map (d: repoSpec d cfg.repositories.${d}) item.repositories;
     copies = map (d: repoSpec d cfg.repositories.${d}) (copiesOf item);
   };
@@ -118,6 +121,7 @@ let
   allSpec = specFile "restore" "all" {
     items = mapAttrs itemData items;
     order = concatMap itemsOf (attrNames cfg.jobs);
+    repositories = mapAttrs repoSpec cfg.repositories;
   };
 
   restoreCommand = pkgs.writeShellApplication {
@@ -278,6 +282,27 @@ in
     ++ optional (cfg.metricsDir != null) "d ${cfg.metricsDir} 0755 root root -";
 
     systemd.services = mkMerge [
+      # The metric files, written again at boot and on every change of
+      # items or repositories: the folder may be in memory, and an item
+      # that never ran must show (as declared, and from when).
+      (optionalAttrs (cfg.metricsDir != null) {
+        backups-metrics = {
+          description = "Write the backups' metrics";
+          wantedBy = [ "multi-user.target" ];
+          after = [
+            "local-fs.target"
+            "systemd-tmpfiles-setup.service"
+          ];
+          restartTriggers = [ allSpec ];
+          serviceConfig = {
+            Type = "oneshot";
+            RemainAfterExit = true;
+            UMask = "0022";
+          };
+          script = "${python} -I ${script} metrics ${allSpec}";
+        };
+      })
+
       (mapAttrs' (
         name: d:
         nameValuePair "backups-init-${name}" (

@@ -6,14 +6,14 @@ Every option under `services.stratus.backups`, grouped by the file that declares
 
 | File | Options | Units and commands |
 |---|---|---|
-| [generic](#generic) | 0 | 15 |
-| [generic/options](#genericoptions) | 47 | 0 |
+| [generic](#generic) | 0 | 16 |
+| [generic/options](#genericoptions) | 50 | 0 |
 
 ## generic
 
 [`modules/backups/generic/default.nix`](../../modules/backups/generic/default.nix)
 
-Makes `backup-alertmanager.service`, `backup-authentik.service`, `backup-documents.service`, `backup-grafana.service`, `backup-ntfy.service`, `backup-stratus.service`, `backups-check-usb.service`, `backups-check-usb.timer`, `backups-init-usb.service`, `backups-job-nightly.service`, `backups-job-nightly.timer`, `backups-prune-usb.service`, `backups-prune-usb.timer`, `backup-restore` (command), `restic` (command).
+Makes `backup-alertmanager.service`, `backup-authentik.service`, `backup-documents.service`, `backup-grafana.service`, `backup-ntfy.service`, `backup-stratus.service`, `backups-check-usb.service`, `backups-check-usb.timer`, `backups-init-usb.service`, `backups-job-nightly.service`, `backups-job-nightly.timer`, `backups-metrics.service`, `backups-prune-usb.service`, `backups-prune-usb.timer`, `backup-restore` (command), `restic` (command).
 
 ## generic/options
 
@@ -231,6 +231,16 @@ When the job's items run (systemd calendar).
 - Type: string
 - Default: `"*-*-* 02:00:00"`
 
+### `jobs.<name>.staleAfter`
+
+An item of this job is stale when it hasn't backed up for
+this long (metric `stratus_backup_stale_after_seconds`):
+a night and a half for a nightly job, longer for others.
+
+- Type: duration, such as 90d or 1y6m
+- Default: `"36h"`
+- Example: `"8d"`
+
 ### `keysDir`
 
 Root-only folder for the passwords made for repositories without a
@@ -289,6 +299,17 @@ without delete rights, object lock).
 - Type: boolean
 - Default: ```offsite```
 
+### `repositories.<name>.budget`
+
+The size the repository should stay under. Watched, not
+enforced: going over is reported (metric
+`stratus_backup_repository_budget_bytes`, next to its
+size), and backups carry on.
+
+- Type: null or size, such as 50M or 2G
+- Default: `null`
+- Example: `"500G"`
+
 ### `repositories.<name>.check.readDataSubset`
 
 Share of the stored data read back at each check
@@ -311,6 +332,14 @@ When the copy runs (systemd calendar), with `copyFrom`.
 
 - Type: string
 - Default: `"*-*-* 04:00:00"`
+
+### `repositories.<name>.copy.staleAfter`
+
+A copy is behind when it hasn't worked for this long
+(metric `stratus_backup_copy_stale_after_seconds`).
+
+- Type: duration, such as 90d or 1y6m
+- Default: `"36h"`
 
 ### `repositories.<name>.copyFrom`
 

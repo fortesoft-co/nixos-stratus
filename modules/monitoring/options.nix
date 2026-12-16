@@ -14,8 +14,11 @@ let
   ntfy = config.services.stratus.ntfy;
   inherit (import ../../lib/types.nix { inherit lib; }) secretPath;
 
-  generated = name: if stratus.secrets.generate == true then "${stratus.secrets.dir}/${name}" else null;
-  generatedText = name: literalExpression ''"''${services.stratus.secrets.dir}/${name}" with secrets.generate, else null'';
+  generated =
+    name: if stratus.secrets.generate == true then "${stratus.secrets.dir}/${name}" else null;
+  generatedText =
+    name:
+    literalExpression ''"''${services.stratus.secrets.dir}/${name}" with secrets.generate, else null'';
 in
 {
   options.services.stratus.monitoring = {
@@ -38,6 +41,17 @@ in
         Grafana reachable from the internet under the same name, through the
         tunnel. On the LAN it's reached directly either way. Prometheus and
         Alertmanager are never served: they listen on loopback only.
+      '';
+    };
+
+    textfileDir = mkOption {
+      type = types.str;
+      default = "/run/stratus-monitoring/textfile";
+      internal = true;
+      readOnly = true;
+      description = ''
+        Folder the host's node exporter reads `.prom` files from: metrics
+        written by stratus's own units (certificates, backups).
       '';
     };
 

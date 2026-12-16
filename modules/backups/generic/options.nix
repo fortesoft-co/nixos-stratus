@@ -230,6 +230,27 @@ in
                 description = "When the copy runs (systemd calendar), with `copyFrom`.";
               };
 
+              copy.staleAfter = mkOption {
+                type = duration;
+                default = "36h";
+                description = ''
+                  A copy is behind when it hasn't worked for this long
+                  (metric `stratus_backup_copy_stale_after_seconds`).
+                '';
+              };
+
+              budget = mkOption {
+                type = types.nullOr size;
+                default = null;
+                example = "500G";
+                description = ''
+                  The size the repository should stay under. Watched, not
+                  enforced: going over is reported (metric
+                  `stratus_backup_repository_budget_bytes`, next to its
+                  size), and backups carry on.
+                '';
+              };
+
               appendOnly = mkOption {
                 type = types.bool;
                 default = config.offsite;
@@ -504,6 +525,16 @@ in
               default = "0";
               example = "30m";
               description = "Random delay added to each start (systemd's `RandomizedDelaySec`).";
+            };
+            staleAfter = mkOption {
+              type = duration;
+              default = "36h";
+              example = "8d";
+              description = ''
+                An item of this job is stale when it hasn't backed up for
+                this long (metric `stratus_backup_stale_after_seconds`):
+                a night and a half for a nightly job, longer for others.
+              '';
             };
             persistent = mkOption {
               type = types.bool;

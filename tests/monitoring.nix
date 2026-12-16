@@ -67,6 +67,12 @@ let
   public = evalWith { services.stratus.monitoring.public = true; };
   noNtfy = evalWith { services.stratus.ntfy.enable = lib.mkForce false; };
   relocated = evalWith { services.stratus.stateDir = "/srv/stratus"; };
+  withBackups = evalWith {
+    services.stratus.backups = {
+      enable = true;
+      repositories.usb.path = "/mnt/backup/restic";
+    };
+  };
 
   signIn = pkgs.writeText "sign-in.py" ''
     import http.cookiejar, json, sys, urllib.parse, urllib.request
@@ -176,11 +182,10 @@ assert
 assert ak.oidcClients.grafana.redirectUris == [ "https://grafana.example.com/login/generic_oauth" ];
 assert lib.elem "stratus_monitoring_users" ak.users.stratus_monitor.groups;
 # Its secrets are made on the host, or required.
-assert
-  lib.all (n: plain.services.stratus.secrets.generated ? ${n}) [
-    "grafana-oidc"
-    "grafana-secret-key"
-  ];
+assert lib.all (n: plain.services.stratus.secrets.generated ? ${n}) [
+  "grafana-oidc"
+  "grafana-secret-key"
+];
 assert lib.any (lib.hasInfix "monitoring.sso.clientSecretFile: set it") (failing noGenerate);
 assert lib.any (lib.hasInfix "monitoring.secretKeyFile: set it") (failing noGenerate);
 # LAN-only unless public; Prometheus and Alertmanager are never served.
@@ -201,20 +206,33 @@ assert
 assert
   plain.services.prometheus.alertmanager-ntfy.settings.ntfy.notification.topic
   == ''payload.receiver == "ntfy-all" ? "alerts" : (labels.watch == "monitoring" ? "alerts-monitoring" : (labels.watch == "ntfy" ? "alerts-ntfy" : ("alerts-host")))'';
-assert lib.elem "stratus_alerts:alerts-monitoring:write-only" plain.services.ntfy-sh.settings.auth-access;
+assert lib.elem "stratus_alerts:alerts-monitoring:write-only"
+  plain.services.ntfy-sh.settings.auth-access;
 assert lib.elem "gitea" withGitea.services.stratus.ntfy.alerts.routes.gitea.watch;
 # Without ntfy they stay in Alertmanager.
 assert failing noNtfy == [ ];
 assert !noNtfy.services.prometheus.alertmanager-ntfy.enable;
 assert noNtfy.services.prometheus.alertmanager.configuration.route.receiver == "none";
 # firn's alerts watch monitoring itself.
-assert
-  lib.all (u: lib.elem u plain.services.firn.alerts.units) [
-    "prometheus.service"
-    "alertmanager.service"
-    "alertmanager-ntfy.service"
-    "grafana.service"
-  ];
+assert lib.all (u: lib.elem u plain.services.firn.alerts.units) [
+  "prometheus.service"
+  "alertmanager.service"
+  "alertmanager-ntfy.service"
+  "grafana.service"
+];
+# Backups watched: their units alert, their metrics are collected, their
+# own topic.
+assert !(plain.services.stratus.monitoring.watch ? backups);
+assert withBackups.services.stratus.monitoring.watch.backups.rules != [ ];
+assert lib.all (u: lib.elem u withBackups.services.firn.alerts.units) [
+  "backup-ntfy.service"
+  "backup-grafana.service"
+  "backups-init-usb.service"
+  "backups-check-usb.service"
+  "backups-prune-usb.service"
+];
+assert withBackups.services.stratus.backups.metricsDir == "/run/stratus-monitoring/textfile";
+assert withBackups.services.stratus.ntfy.alerts.routes.backups.topic == "alerts-backups";
 # Its folders: in stateDir, bind-mounted inside the units.
 assert relocated.services.grafana.dataDir == "/srv/stratus/grafana";
 assert
@@ -326,6 +344,31 @@ pkgs.testers.runNixOSTest {
         in
         mount "authentik";
 
+      # Backups: an item that fails, one that never runs and goes stale
+      # (the test backdates its declaration), and a repository whose budget
+      # anything exceeds.
+      environment.etc."backup-recovery".text = "recovery-secret-0123456789";
+      services.stratus.backups = {
+        enable = true;
+        recoveryKeyFile = "/etc/backup-recovery";
+        repositories.local = {
+          path = "/var/lib/backup-test";
+          budget = "1";
+        };
+        jobs.quick.staleAfter = "1h";
+        items = {
+          fails = {
+            prepare = "echo 'the database is down' >&2; exit 3";
+            job = "quick";
+          };
+          never = {
+            paths = [ "/etc/hostname" ];
+            job = "quick";
+          };
+          small.paths = [ "/etc/hostname" ];
+        };
+      };
+
       # Someone reading every alert topic.
       services.stratus.ntfy.users.reader = {
         passwordFile = "/run/test-secrets/reader";
@@ -381,7 +424,7 @@ pkgs.testers.runNixOSTest {
 
     with subtest("the rules are loaded, one group per entry"):
         groups = sorted(g["name"] for g in json.loads(machine.succeed(f"curl -sf {prom}/rules"))["data"]["groups"])
-        assert groups == ["certificates", "disks", "host", "monitoring", "test"], groups
+        assert groups == ["backups", "certificates", "disks", "host", "monitoring", "test"], groups
 
     with subtest("the certificates' expiry is collected"):
         machine.wait_until_succeeds(
@@ -422,6 +465,46 @@ pkgs.testers.runNixOSTest {
         # The bridge's token file is root's alone.
         assert machine.succeed("stat -c '%a %U' /run/stratus-monitoring-ntfy/auth.yml").strip() == "600 root"
 
+    with subtest("a failing backup alerts at once, on its own topic"):
+        machine.wait_for_unit("backups-init-local.service")
+        machine.fail("systemctl start backup-fails.service")
+        machine.wait_until_succeeds(
+            f"curl -sf {reader} 'http://127.0.0.1:2586/alerts-backups/json?poll=1' | grep -F 'backup-fails.service failed'",
+            timeout=120,
+        )
+        m = next(m for m in titles("alerts-backups") if "backup-fails.service failed" in m.get("title", ""))
+        assert "the database is down" in m["message"], m
+        # Not the host's topic: the app's.
+        assert not any("backup-fails" in m.get("title", "") for m in titles("alerts-host"))
+
+    with subtest("an item that never ran goes stale, from when it was declared"):
+        machine.wait_until_succeeds(
+            f"curl -sfG {prom}/query --data-urlencode 'query=stratus_backup_declared_timestamp_seconds{{item=\"never\"}}' | jq -e '.data.result | length == 1'",
+            timeout=120,
+        )
+        # Declared two hours ago, stale after one.
+        machine.succeed(
+            "jq '.local.firstSeen -= 7200' /var/lib/stratus-backups/items/never.json > /tmp/never.json"
+            " && mv /tmp/never.json /var/lib/stratus-backups/items/never.json"
+            " && systemctl restart backups-metrics.service"
+        )
+        out = machine.wait_until_succeeds(
+            f"curl -sf {reader} 'http://127.0.0.1:2586/alerts-backups/json?poll=1' | grep -F 'isn'",
+            timeout=300,
+        )
+        assert "never isn" in out, out
+        # A nightly item isn't stale yet.
+        assert "ntfy isn" not in out, out
+
+    with subtest("a repository over its budget alerts; the backup still works"):
+        machine.succeed("systemctl start backup-small.service")
+        machine.wait_until_succeeds(
+            f"curl -sf {reader} 'http://127.0.0.1:2586/alerts-backups/json?poll=1' | grep -F 'local is over its budget'",
+            timeout=300,
+        )
+        out = machine.succeed("cat /run/stratus-monitoring/textfile/backups-repo-local.prom")
+        assert 'stratus_backup_repository_budget_bytes{repository="local"} 1' in out, out
+
     with subtest("Grafana has no password sign-in and no admin of its own"):
         machine.wait_for_unit("grafana.service")
         machine.wait_for_open_port(3030)
@@ -446,7 +529,7 @@ pkgs.testers.runNixOSTest {
         assert me["login"] == "alice", me
         assert me["orgs"][0]["role"] == "Viewer", me
         assert not me["isGrafanaAdmin"], me
-        assert me["dashboards"] == ["Certificates", "Disks", "Host", "Monitoring", "ntfy"], me
+        assert me["dashboards"] == ["Backups", "Certificates", "Disks", "Host", "Monitoring", "ntfy"], me
 
     with subtest("a member of the admins group signs in as Grafana's admin"):
         me = json.loads(machine.succeed(f"{sign_in} carol carol-password-123"))
