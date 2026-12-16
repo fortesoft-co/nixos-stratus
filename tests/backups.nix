@@ -57,9 +57,15 @@ assert alone.config.systemd.services ? "backups-init-usb";
 assert alone.config.systemd.timers ? "backups-job-nightly";
 assert alone.config.services.stratus.backups.repositories.usb.mountPoint == "/mnt/backup";
 assert lib.any (lib.hasInfix "recoveryKeyFile is not set") alone.config.warnings;
-assert hasMessage (standalone { services.stratus.backups.items.documents.repositories = [ "nas" ]; }) "no such repository: nas";
-assert hasMessage (standalone { services.stratus.backups.items.documents.job = "weekly"; }) "no such job: weekly";
-assert hasMessage (standalone { services.stratus.backups.items.empty = { }; }) "empty have no paths";
+assert hasMessage (standalone {
+  services.stratus.backups.items.documents.repositories = [ "nas" ];
+}) "no such repository: nas";
+assert hasMessage (standalone {
+  services.stratus.backups.items.documents.job = "weekly";
+}) "no such job: weekly";
+assert hasMessage (standalone {
+  services.stratus.backups.items.empty = { };
+}) "empty have no paths";
 pkgs.testers.runNixOSTest {
   name = "stratus-backups";
 
@@ -310,7 +316,11 @@ pkgs.testers.runNixOSTest {
     with subtest("restore: nothing replaced without --yes"):
         machine.succeed("echo v1 >/srv/app/files/a && echo keep >/srv/app/files/b && echo v1 >/srv/app/db/value")
         machine.succeed("systemctl start backup-app.service")
+        machine.succeed("cp -p /srv/app/files/a /tmp/a.ref")
         machine.succeed("echo v2 >/srv/app/files/a && rm /srv/app/files/b && echo new >/srv/app/files/c && echo v2 >/srv/app/db/value")
+        # Changed at the same size, its time set back to the backed-up
+        # file's: still found, and put back.
+        machine.succeed("touch -r /tmp/a.ref /srv/app/files/a")
         out = machine.fail("backup-restore app </dev/null 2>&1")
         assert "--yes" in out, out
         assert read("/srv/app/files/a") == "v2" and read("/srv/app/db/value") == "v2"

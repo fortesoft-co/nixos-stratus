@@ -7,7 +7,7 @@ Every option under `services.stratus.backups`, grouped by the file that declares
 | File | Options | Units and commands |
 |---|---|---|
 | [generic](#generic) | 0 | 16 |
-| [generic/options](#genericoptions) | 76 | 0 |
+| [generic/options](#genericoptions) | 80 | 0 |
 | [stratus](#stratus) | 2 | 0 |
 
 ## generic
@@ -687,9 +687,10 @@ refused, never moved. null = a plain folder.
 
 ### `server.clients.<name>.zfs.quota`
 
-Most the client may store. A backup that would go over
-fails, loudly, on the client; the server's prune may go
-over while it rewrites data. null = no limit.
+Most the client may store (ZFS's `refquota`: its live
+data, the dataset's snapshots aside). A backup that would
+go over fails, loudly, on the client; the server's prune
+may go over while it rewrites data. null = no limit.
 
 - Type: null or size, such as 50M or 2G
 - Default: `null`
@@ -697,12 +698,44 @@ over while it rewrites data. null = no limit.
 
 ### `server.clients.<name>.zfs.reservation`
 
-Space kept for the client whatever the others use. null
-= none.
+Space kept for the client's live data whatever the others
+use (ZFS's `refreservation`). null = none.
 
 - Type: null or size, such as 50M or 2G
 - Default: `null`
 - Example: `"100G"`
+
+### `server.clients.<name>.zfs.snapshots.daily`
+
+Daily snapshots kept.
+
+- Type: unsigned integer, meaning >=0
+- Default: `14`
+
+### `server.clients.<name>.zfs.snapshots.enable`
+
+Snapshots of the client's dataset, by sanoid: what the
+server pruned, deleted or damaged by mistake can be read
+back from before. Data the server prunes stays on the
+pool until the last snapshot holding it goes; it doesn't
+count against the client's quota.
+
+- Type: boolean
+- Default: `false`
+
+### `server.clients.<name>.zfs.snapshots.hourly`
+
+Hourly snapshots kept.
+
+- Type: unsigned integer, meaning >=0
+- Default: `0`
+
+### `server.clients.<name>.zfs.snapshots.monthly`
+
+Monthly snapshots kept.
+
+- Type: unsigned integer, meaning >=0
+- Default: `3`
 
 ### `server.dataDir`
 

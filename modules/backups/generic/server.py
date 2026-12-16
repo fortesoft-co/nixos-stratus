@@ -72,8 +72,10 @@ def place(spec, c):
                 f"{c['name']}: the dataset {ds} is mounted at {where}, not {path}; it's never moved:"
                 f" zfs set mountpoint={path} {ds}, or name another dataset"
             )
-        zfs("set", f"quota={c['quota'] or 'none'}", ds)
-        zfs("set", f"reservation={c['reservation'] or 'none'}", ds)
+        # Of the live data: snapshots holding what the server pruned don't
+        # count against the client.
+        zfs("set", f"refquota={c['quota'] or 'none'}", ds)
+        zfs("set", f"refreservation={c['reservation'] or 'none'}", ds)
         if zfs("get", "-H", "-o", "value", "mounted", ds).stdout.strip() != "yes":
             zfs("mount", ds)
     else:
@@ -121,9 +123,18 @@ def last_snapshot(path):
     return max(times) if times else None
 
 
+def mount_of(path):
+    path = os.path.realpath(path)
+    while not os.path.exists(path):
+        path = os.path.dirname(path)
+    while not os.path.ismount(path):
+        path = os.path.dirname(path)
+    return path
+
+
 def used(c):
     if c["dataset"]:
-        r = zfs("get", "-H", "-p", "-o", "value", "used,quota", c["dataset"], check=False)
+        r = zfs("get", "-H", "-p", "-o", "value", "referenced,refquota", c["dataset"], check=False)
         if r.returncode == 0:
             u, q = r.stdout.split()
             return int(u), (int(q) or None)
@@ -157,7 +168,7 @@ def metrics(spec):
             ("stratus_backup_server_last_snapshot_timestamp_seconds", "When the client's newest snapshot arrived.", last_snapshot(c["dir"])),
             ("stratus_backup_server_declared_timestamp_seconds", "Since when the client has been declared.", first),
             ("stratus_backup_server_stale_after_seconds", "How long without a new snapshot before the client is silent.", c["staleAfter"]),
-            ("stratus_backup_server_used_bytes", "What the client's repository takes on disk.", size),
+            ("stratus_backup_server_used_bytes", "The client's live data (its dataset's snapshots aside).", size),
             ("stratus_backup_server_quota_bytes", "Most the client may store.", quota),
         ]
         lines = []
@@ -165,6 +176,11 @@ def metrics(spec):
             lines += [f"# HELP {name} {help_}", f"# TYPE {name} gauge"]
             if value is not None:
                 lines.append(f"{name}{{{labels}}} {value}")
+        # Which disk it's on, for the disk's free space (with a quota, the
+        # dataset's own).
+        lines += ["# HELP stratus_backup_storage_info The mount point holding the client's repository.",
+                  "# TYPE stratus_backup_storage_info gauge",
+                  f'stratus_backup_storage_info{{{labels},mountpoint="{mount_of(c["dir"])}"}} 1']
         fname = f"stratus-backup-server-{n}.prom"
         keep.add(fname)
         out = os.path.join(mdir, fname)

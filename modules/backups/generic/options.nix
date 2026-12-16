@@ -683,9 +683,10 @@ in
                   default = null;
                   example = "500G";
                   description = ''
-                    Most the client may store. A backup that would go over
-                    fails, loudly, on the client; the server's prune may go
-                    over while it rewrites data. null = no limit.
+                    Most the client may store (ZFS's `refquota`: its live
+                    data, the dataset's snapshots aside). A backup that would
+                    go over fails, loudly, on the client; the server's prune
+                    may go over while it rewrites data. null = no limit.
                   '';
                 };
                 reservation = mkOption {
@@ -693,9 +694,37 @@ in
                   default = null;
                   example = "100G";
                   description = ''
-                    Space kept for the client whatever the others use. null
-                    = none.
+                    Space kept for the client's live data whatever the others
+                    use (ZFS's `refreservation`). null = none.
                   '';
+                };
+                snapshots = {
+                  enable = mkOption {
+                    type = types.bool;
+                    default = false;
+                    description = ''
+                      Snapshots of the client's dataset, by sanoid: what the
+                      server pruned, deleted or damaged by mistake can be read
+                      back from before. Data the server prunes stays on the
+                      pool until the last snapshot holding it goes; it doesn't
+                      count against the client's quota.
+                    '';
+                  };
+                  hourly = mkOption {
+                    type = types.ints.unsigned;
+                    default = 0;
+                    description = "Hourly snapshots kept.";
+                  };
+                  daily = mkOption {
+                    type = types.ints.unsigned;
+                    default = 14;
+                    description = "Daily snapshots kept.";
+                  };
+                  monthly = mkOption {
+                    type = types.ints.unsigned;
+                    default = 3;
+                    description = "Monthly snapshots kept.";
+                  };
                 };
               };
 

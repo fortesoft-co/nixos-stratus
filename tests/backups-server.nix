@@ -2,10 +2,13 @@
 # backs up to its own repository there and sees no other; it can add, never
 # delete; the server prunes by the client's retention, as the server's
 # user; a client in a ZFS dataset of its own fails loudly at its quota and
-# gets space back from the server's prune; a client whose dataset can't be
-# set up doesn't keep the others out; passwords made on the server stay
-# root's; the server's metrics say when each client last sent a snapshot,
-# and what it stores of its quota.
+# gets space back from the server's prune, even with the dataset's
+# snapshots holding what was pruned; a damaged repository comes back from
+# one of those snapshots; the node exporter sees a client's quota as its
+# disk's size, so the host's disk alerts cover it; a client whose dataset
+# can't be set up doesn't keep the others out; passwords made on the server
+# stay root's; the server's metrics say when each client last sent a
+# snapshot, what it stores of its quota, and which disk holds it.
 {
   pkgs,
   self,
@@ -57,8 +60,21 @@ assert plain.services.restic.server.listenAddress == "127.0.0.1:8100";
 # unit alone, and the quota lifted meanwhile.
 assert prune.serviceConfig.User == "restic";
 assert prune.serviceConfig.LoadCredential == "password:/run/keys/laptop";
-assert lib.hasSuffix "zfs set quota=none tank/backups/laptop" prune.serviceConfig.ExecStartPre;
-assert lib.hasSuffix "zfs set quota=500G tank/backups/laptop" prune.serviceConfig.ExecStopPost;
+assert lib.hasSuffix "zfs set refquota=none tank/backups/laptop" prune.serviceConfig.ExecStartPre;
+assert lib.hasSuffix "zfs set refquota=500G tank/backups/laptop" prune.serviceConfig.ExecStopPost;
+# Snapshots only when asked for: then the client's dataset alone.
+assert !plain.services.sanoid.enable;
+assert
+  let
+    c =
+      (evalWith { services.stratus.backups.server.clients.laptop.zfs.snapshots.enable = true; })
+      .services.sanoid.datasets;
+  in
+  lib.attrNames c == [ "tank/backups/laptop" ]
+  && !c."tank/backups/laptop".recursive
+  && c."tank/backups/laptop".daily == 14
+  && c."tank/backups/laptop".monthly == 3
+  && c."tank/backups/laptop".hourly == 0;
 assert plain.systemd.timers ? backups-server-check-laptop;
 # Nothing prunes a client without its repository's password: said.
 assert !(plain.systemd.services ? backups-server-prune-phone);
@@ -66,7 +82,7 @@ assert lib.any (lib.hasInfix "phone\nhave no repositoryPasswordFile") plain.warn
 # Nonsense refused.
 assert hasMessage (evalWith {
   services.stratus.backups.server.clients.phone.zfs.quota = "1G";
-}) "phone: zfs.quota and zfs.reservation need zfs.dataset";
+}) "phone: zfs.quota, zfs.reservation and zfs.snapshots need zfs.dataset";
 assert hasMessage (evalWith {
   services.stratus.backups.server.clients.phone.zfs.dataset = "tank/backups/laptop";
 }) "tank/backups/laptop hold more than one client";
@@ -88,7 +104,13 @@ pkgs.testers.runNixOSTest {
       networking.hostId = "8425e349";
       virtualisation.emptyDiskImages = [ 512 ];
       networking.firewall.allowedTCPPorts = [ 8100 ];
-      environment.systemPackages = [ pkgs.restic ];
+      # What the host's disk alerts read.
+      services.prometheus.exporters.node.enable = true;
+      environment.systemPackages = [
+        pkgs.restic
+        pkgs.curl
+        pkgs.jq
+      ];
 
       environment.etc."alice-http".text = "alice-sign-in-123";
       environment.etc."alice-repo".text = "alice-repository-123";
@@ -116,6 +138,7 @@ pkgs.testers.runNixOSTest {
                 dataset = "tank/backups/bob";
                 quota = "40M";
                 reservation = "10M";
+                snapshots.enable = true;
               };
             };
             # Never backs up.
@@ -201,7 +224,7 @@ pkgs.testers.runNixOSTest {
         server.fail("systemctl restart backups-server-setup.service")
         server.succeed(f"journalctl -u backups-server-setup.service -o cat | grep -F 'dave: the dataset tank/elsewhere is mounted at /elsewhere, not {repos}/dave'")
         # Placed: bob in a dataset of its own, limited; alice in a folder.
-        assert server.succeed("zfs get -H -o value mountpoint,quota,reservation tank/backups/bob").split() == [f"{repos}/bob", "40M", "10M"]
+        assert server.succeed("zfs get -H -o value mountpoint,refquota,refreservation tank/backups/bob").split() == [f"{repos}/bob", "40M", "10M"]
         server.succeed(f"test \"$(stat -c '%U %a' {repos}/alice)\" = 'restic 700'")
         server.succeed(f"test \"$(stat -c '%U %a' {repos}/bob)\" = 'restic 700'")
         # Accounts for those that are ready, readable by the server alone.
@@ -241,14 +264,49 @@ pkgs.testers.runNixOSTest {
         client.succeed("echo v4 >/srv/docs/a && systemctl start backup-docs.service")
         server.succeed("systemctl start backups-server-check-alice.service")
 
+    with subtest("the node exporter sees a client's quota as its disk: the host's disk alerts cover it"):
+        def fs(metric):
+            out = server.succeed(f"curl -s localhost:9100/metrics | grep '^node_filesystem_{metric}_bytes{{.*mountpoint=\"{repos}/bob\"'")
+            return float(out.split()[-1])
+        server.succeed(f"test \"$(stat -c %a {repos})\" = 711")
+        size = fs("size")
+        assert 36 * 2**20 < size <= 40 * 2**20, size
+        free = fs("avail")
+        server.succeed(f"head -c 10M /dev/urandom >{repos}/bob/fill && sync")
+        server.wait_until_succeeds("zfs get -H -p -o value referenced tank/backups/bob | awk '$1 > 10 * 2^20 { ok = 1 } END { exit !ok }'")
+        assert fs("avail") < free - 8 * 2**20, (free, fs("avail"))
+        server.succeed(f"rm {repos}/bob/fill")
+
+    with subtest("a damaged client repository comes back from a snapshot of its dataset"):
+        client.succeed("echo one >/srv/big/s && systemctl start backup-big.service")
+        server.succeed("systemctl start sanoid.service")
+        server.wait_until_succeeds("zfs list -H -t snapshot -o name tank/backups/bob | grep -F tank/backups/bob@autosnap_")
+        server.wait_until_fails("systemctl is-active sanoid.service")
+        snaps = server.succeed("zfs list -H -t snapshot -o name")
+        assert "tank/backups@" not in snaps and "tank@" not in snaps, snaps
+        snap = server.succeed("zfs list -H -t snapshot -o name tank/backups/bob | tail -1").strip().split("@")[1]
+        # By mistake: the client's snapshots gone.
+        server.succeed(f"rm -rf {repos}/bob/snapshots/*")
+        bob = "set -a; . /run/bob.env; set +a; restic -p /etc/bob-repo -r rest:http://server:8100/bob/"
+        client.succeed(f"{bob} snapshots --json | jq -e 'length == 0'")
+        old = f"restic -p /etc/bob-repo --no-lock -r {repos}/bob/.zfs/snapshot/{snap}"
+        server.succeed(f"{old} snapshots --json | jq -e 'length == 1'")
+        server.succeed(f"cp -a {repos}/bob/.zfs/snapshot/{snap}/snapshots/. {repos}/bob/snapshots/")
+        assert client.succeed(f"{bob} dump latest /srv/big/s").strip() == "one"
+
     with subtest("at its quota, a backup fails loudly; the server's prune gets the space back"):
         client.succeed("head -c 60M /dev/urandom >/srv/big/blob")
         client.fail("systemctl start backup-big.service")
         client.succeed("journalctl -u backup-big.service -o cat | grep -F 'big: failed for bob'")
         client.succeed("journalctl -u backup-big.service -o cat | grep -F '507 Insufficient Storage'")
+        # A snapshot holding what the failed backup left: it stays on the
+        # pool, and doesn't count against the client.
+        server.succeed("zfs snapshot tank/backups/bob@held")
         server.succeed("systemctl start backups-server-prune-bob.service")
-        assert server.succeed("zfs get -H -o value quota tank/backups/bob").strip() == "40M"
-        assert int(server.succeed("zfs get -H -p -o value used tank/backups/bob")) < 10 * 1024 * 1024
+        assert server.succeed("zfs get -H -o value refquota tank/backups/bob").strip() == "40M"
+        server.succeed("sync")
+        ref, used = map(int, server.succeed("zfs get -H -p -o value referenced,used tank/backups/bob").split())
+        assert ref < 10 * 2**20 and used > 30 * 2**20, (ref, used)
         client.succeed("rm /srv/big/blob && echo small >/srv/big/s && systemctl start backup-big.service")
 
     with subtest("its metrics: each client's last snapshot, and its quota"):
@@ -260,5 +318,8 @@ pkgs.testers.runNixOSTest {
         assert 'stratus_backup_server_stale_after_seconds{client="carol"} 3600' in m, m
         assert 'stratus_backup_server_quota_bytes{client="bob"} 41943040' in m, m
         assert 'stratus_backup_server_used_bytes{client="bob"}' in m, m
+        # Which disk holds each: bob's own dataset, alice's the root.
+        assert f'stratus_backup_storage_info{{client="bob",mountpoint="{repos}/bob"}} 1' in m, m
+        assert 'stratus_backup_storage_info{client="alice",mountpoint="/"} 1' in m, m
   '';
 }

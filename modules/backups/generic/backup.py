@@ -615,12 +615,25 @@ def measure(spec, d):
     write_repo_prom(spec, d, state)
 
 
+def mount_of(path):
+    """The mount point holding path (or what of it exists)."""
+    path = os.path.realpath(path)
+    while not os.path.exists(path):
+        path = os.path.dirname(path)
+    while not os.path.ismount(path):
+        path = os.path.dirname(path)
+    return path
+
+
 def write_repo_prom(spec, d, state):
     labels = {"repository": d["name"]}
     write_prom(spec, f"backups-repo-{d['name']}.prom", [
         ("stratus_backup_repository_size_bytes", "The repository's size, when last measured.", [(labels, state.get("size"))]),
         ("stratus_backup_repository_budget_bytes", "The size the repository should stay under.",
          [(labels, size_bytes(d["budget"]) if d.get("budget") else None)]),
+        # Which disk it's on, for the disk's free space.
+        ("stratus_backup_storage_info", "The mount point holding the repository.",
+         [({**labels, "mountpoint": mount_of(d["repository"])}, 1)] if d["local"] else []),
     ])
 
 
@@ -726,15 +739,13 @@ def copy(spec, d):
 
 def forget_args(d):
     r = d["retention"]
-    args = ["forget", "--prune", "--group-by", "host,tags", "--tag", "scheduled"]
+    args = ["forget", "--group-by", "host,tags", "--tag", "scheduled"]
     for opt, key in [("--keep-within", "within"), ("--keep-daily", "daily"), ("--keep-weekly", "weekly"),
                      ("--keep-monthly", "monthly"), ("--keep-yearly", "yearly")]:
         if r[key] is not None:
             args += [opt, str(r[key])]
-    if len(args) == 6:
+    if len(args) == 5:
         raise DestError(f"{d['name']}: retention keeps nothing; refusing to forget every snapshot")
-    if d.get("maxUnused"):
-        args += ["--max-unused", d["maxUnused"]]
     return args
 
 
@@ -745,6 +756,9 @@ def prune(spec, d):
     restic(spec, d, "forget", "--group-by", "host,tags", "--tag", "pre-restore",
            "--keep-within", spec["preRestoreKeep"])
     restic(spec, d, *forget_args(d))
+    # Its own step: forget --prune prunes only when it forgot something,
+    # and what a failed backup left would never go.
+    restic(spec, d, "prune", *(["--max-unused", d["maxUnused"]] if d.get("maxUnused") else []))
     if spec["metricsDir"]:
         measure(spec, d)
 
@@ -796,7 +810,9 @@ def describe(s):
 
 
 def rsync(src, dst, delete, dry):
-    args = ["rsync", "-aHAX", "--numeric-ids"]
+    # By content: a file changed within the same second as the backed-up
+    # one, at the same size, looks unchanged to rsync's quick check.
+    args = ["rsync", "-aHAX", "--numeric-ids", "--checksum"]
     if delete:
         args.append("--delete")
     if dry:

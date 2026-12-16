@@ -261,12 +261,25 @@ repositories.home = {
   ZFS dataset of its own (`zfs.dataset`, made when missing, under a parent
   that exists), any pool. An existing dataset mounted elsewhere is refused,
   never moved.
-- **Never full without a word.** `zfs.quota` caps a client: a backup that
-  would go over fails at once on the client ("507 Insufficient Storage"),
-  and the server alerts at 80% of it. While the server prunes, the quota is
-  lifted, since a prune writes what it keeps before deleting the rest.
-  `zfs.reservation` keeps space for a client whatever the others use. The
-  host's disk alerts cover the pools.
+- **Never full without a word.** `zfs.quota` caps a client's live data
+  (ZFS's `refquota`): a backup that would go over fails at once on the client
+  ("507 Insufficient Storage"). The client's dataset reports its quota as its
+  size, so the disk alerts treat it as a disk of its own: `BackupSpaceLow` at
+  80% (see [Watched](#watched)), the host's own at 90% and 95%. While the
+  server prunes, the quota is lifted, since a prune writes what it keeps
+  before deleting the rest. `zfs.reservation` keeps space for a client's live
+  data whatever the others use (`refreservation`).
+- **Snapshots of a client's dataset** (`zfs.snapshots.enable`, off by
+  default): sanoid keeps 14 daily and 3 monthly (`zfs.snapshots.hourly`,
+  `.daily`, `.monthly`), of that dataset alone. What the server pruned,
+  deleted or damaged by mistake can be read back, or copied back, from before.
+  Data the server prunes stays on the pool until the last snapshot holding it
+  goes; it doesn't count against the client's quota.
+
+  ```sh
+  zfs list -t snapshot tank/backups/laptop
+  restic -r /var/lib/stratus-backup-server/repositories/laptop/.zfs/snapshot/<snapshot> --no-lock snapshots
+  ```
 - **One client's trouble stays its own.** A client whose dataset can't be set
   up fails `backups-server-setup.service`, and the others still sign in.
 
@@ -453,7 +466,7 @@ alert). Each signal says something the others don't:
 | A repository is over its `budget` | after the next backup, copy or prune measures it | Prometheus: `BackupOverBudget` |
 | The backup server, its setup, a prune or a check failed | at once | firn's unit alerts |
 | A client is silent: no snapshot has arrived for its `staleAfter` (36 hours), counted from when it was declared if none ever did | within 15 minutes | Prometheus: `BackupClientSilent` |
-| A client uses over 80% of its quota | after 15 minutes | Prometheus: `BackupClientNearQuota` |
+| A disk holding a repository here, or a client's on the server, is over 80% full (a client with a quota: 80% of it) | after 10 minutes | Prometheus: `BackupSpaceLow` |
 
 A failure that goes on becomes stale too: the second alert is the
 escalation. The Grafana "Backups" dashboard shows the time since each item's
@@ -504,7 +517,11 @@ A backup server writes, per client (`client` label),
 `stratus_backup_server_last_snapshot_timestamp_seconds` (when its newest
 snapshot arrived, read from the file's time, no password needed),
 `_declared_timestamp_seconds`, `_stale_after_seconds`, `_used_bytes` and,
-with a quota, `_quota_bytes`.
+with a quota, `_quota_bytes` (live data, the dataset's snapshots aside).
+
+`stratus_backup_storage_info` (value 1) says which mount holds each local
+repository (`repository` label) and each client's on a server (`client`),
+for `BackupSpaceLow` to join with the node exporter's free space.
 
 ## Options
 
@@ -581,6 +598,10 @@ with a quota, `_quota_bytes`.
 | `server.clients.<name>.check.schedule` | the 15th, 06:00 | When it's checked. |
 | `server.clients.<name>.check.readDataSubset` | `"10%"` | Data read back per check. |
 | `server.clients.<name>.zfs.dataset` | `null` | A ZFS dataset of its own. |
-| `server.clients.<name>.zfs.quota` | `null` | Most it may store. |
-| `server.clients.<name>.zfs.reservation` | `null` | Space kept for it. |
+| `server.clients.<name>.zfs.quota` | `null` | Most it may store (`refquota`). |
+| `server.clients.<name>.zfs.reservation` | `null` | Space kept for it (`refreservation`). |
+| `server.clients.<name>.zfs.snapshots.enable` | `false` | Snapshots of its dataset, by sanoid. |
+| `server.clients.<name>.zfs.snapshots.hourly` | `0` | Hourly snapshots kept. |
+| `server.clients.<name>.zfs.snapshots.daily` | `14` | Daily snapshots kept. |
+| `server.clients.<name>.zfs.snapshots.monthly` | `3` | Monthly snapshots kept. |
 | `server.clients.<name>.staleAfter` | `"36h"` | Silent after this long without a snapshot. |

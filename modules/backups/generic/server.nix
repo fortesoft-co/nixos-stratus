@@ -117,9 +117,13 @@ let
   badNames = filter (n: builtins.match "[a-z0-9][a-z0-9-]*" n == null) (attrNames srv.clients);
   limitsWithoutDataset = attrNames (
     filterAttrs (
-      _: c: c.zfs.dataset == null && (c.zfs.quota != null || c.zfs.reservation != null)
+      _: c:
+      c.zfs.dataset == null
+      && (c.zfs.quota != null || c.zfs.reservation != null || c.zfs.snapshots.enable)
     ) srv.clients
   );
+  snapshotted = filterAttrs (_: c: c.zfs.dataset != null && c.zfs.snapshots.enable) srv.clients;
+
   datasets = map (c: c.zfs.dataset) (attrValues withDataset);
   sharedDatasets = unique (filter (ds: count (x: x == ds) datasets > 1) datasets);
 in
@@ -132,7 +136,7 @@ in
       }
       {
         assertion = limitsWithoutDataset == [ ];
-        message = "services.stratus.backups.server.clients: ${concatStringsSep ", " limitsWithoutDataset}: zfs.quota and zfs.reservation need zfs.dataset.";
+        message = "services.stratus.backups.server.clients: ${concatStringsSep ", " limitsWithoutDataset}: zfs.quota, zfs.reservation and zfs.snapshots need zfs.dataset.";
       }
       {
         assertion = withDataset == { } || config.boot.zfs.enabled;
@@ -149,6 +153,24 @@ in
       have no repositoryPasswordFile, so nothing prunes them: append-only, their repositories
       only grow.'';
 
+    # Each client's dataset alone, every period given (sanoid's own defaults
+    # would keep more).
+    services.sanoid = mkIf (snapshotted != { }) {
+      enable = true;
+      datasets = mapAttrs' (
+        _: c:
+        nameValuePair c.zfs.dataset {
+          autosnap = true;
+          autoprune = true;
+          recursive = false;
+          frequently = 0;
+          inherit (c.zfs.snapshots) hourly daily monthly;
+          weekly = 0;
+          yearly = 0;
+        }
+      ) snapshotted;
+    };
+
     services.restic.server = {
       enable = true;
       inherit (srv) listenAddress dataDir appendOnly;
@@ -156,11 +178,14 @@ in
       htpasswd-file = accounts;
     };
 
+    # Passed through, not listed: the server's user to its accounts and
+    # repositories, the node exporter to each client's dataset (its free
+    # space, for the disk alerts). Each repository stays the server's alone.
     systemd.tmpfiles.rules = [
-      # The server's user passes through to its accounts and repositories.
       "d ${srv.stateDir} 0711 root root -"
       "d ${srv.stateDir}/keys 0700 root root -"
     ];
+    users.users.${user}.homeMode = "711";
 
     systemd.services = mkMerge [
       {
@@ -220,8 +245,8 @@ in
         maintenance "prune" name c (
           optionalAttrs (c.zfs.dataset != null && c.zfs.quota != null) {
             serviceConfig = {
-              ExecStartPre = "+${config.boot.zfs.package}/bin/zfs set quota=none ${c.zfs.dataset}";
-              ExecStopPost = "+${config.boot.zfs.package}/bin/zfs set quota=${c.zfs.quota} ${c.zfs.dataset}";
+              ExecStartPre = "+${config.boot.zfs.package}/bin/zfs set refquota=none ${c.zfs.dataset}";
+              ExecStopPost = "+${config.boot.zfs.package}/bin/zfs set refquota=${c.zfs.quota} ${c.zfs.dataset}";
             };
           }
           // {
