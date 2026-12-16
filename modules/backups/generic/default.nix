@@ -243,7 +243,10 @@ let
   listedCopies = unique (concatMap (i: filter (d: copies ? ${d}) i.repositories) (attrValues items));
 in
 {
-  imports = [ ./options.nix ];
+  imports = [
+    ./options.nix
+    ./server.nix
+  ];
 
   config = mkIf cfg.enable {
     services.stratus.backups.jobs.nightly = { };

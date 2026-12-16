@@ -214,6 +214,62 @@ restic -r … dump latest /music.inventory.jsonl --tag inventory:music
 Restoring from a copy is restoring from any repository:
 `backup-restore documents --from offsite`.
 
+## A backup server of your own
+
+A stratus host can be the far end for your other machines
+(`server.enable`): restic's REST server, with one private repository per
+client. Each client signs in with its own name and password and sees only its
+own repository; clients can add snapshots but not delete them
+(`server.appendOnly`), so a client that's broken into can't take its history
+with it. It's served under `server.domain` (`backups.<your domain>`), with
+TLS, on the LAN only unless `server.public`.
+
+```nix
+services.stratus.backups.server = {
+  enable = true;
+  clients.laptop = {
+    repositoryPasswordFile = "/run/secrets/laptop-restic";
+    zfs = {
+      dataset = "tank/backups/laptop";
+      quota = "500G";
+    };
+  };
+};
+```
+
+On the client, it's a repository like any other:
+
+```nix
+repositories.home = {
+  url = "rest:https://backups.example.com/laptop/";
+  environmentFile = "/run/secrets/backup-home.env"; # RESTIC_REST_USERNAME=laptop, RESTIC_REST_PASSWORD=…
+  copyFrom = "usb";
+};
+```
+
+- **Sign-in passwords.** A client without `passwordFile` gets one made on the
+  server, root-only, in `/var/lib/stratus-backup-server/keys/<name>`: give it
+  to the client. Never replaced.
+- **The server prunes.** With the client repository's own password
+  (`repositoryPasswordFile`), the server forgets old snapshots by the client's
+  `retention` (off-site defaults: 90 days, 12 monthly, 2 yearly) and prunes,
+  weekly, and checks the repository monthly, reading back 10%. That password
+  reads the client's backups: fine when you run both ends, and the server
+  never gets the recovery secret. Without it, nothing is pruned, the
+  repository only grows, and there's a warning.
+- **Placement.** A client's repository is `<dataDir>/<name>`: a folder, or a
+  ZFS dataset of its own (`zfs.dataset`, made when missing, under a parent
+  that exists), any pool. An existing dataset mounted elsewhere is refused,
+  never moved.
+- **Never full without a word.** `zfs.quota` caps a client: a backup that
+  would go over fails at once on the client ("507 Insufficient Storage"),
+  and the server alerts at 80% of it. While the server prunes, the quota is
+  lifted, since a prune writes what it keeps before deleting the rest.
+  `zfs.reservation` keeps space for a client whatever the others use. The
+  host's disk alerts cover the pools.
+- **One client's trouble stays its own.** A client whose dataset can't be set
+  up fails `backups-server-setup.service`, and the others still sign in.
+
 ## ZFS
 
 Two kinds of ZFS snapshots, each opt-in, each needing ZFS on the host.
@@ -373,6 +429,11 @@ a deploy, and a missed night shows as a stale backup in the metrics.
 | `backups-prune-<repository>.timer`, `.service` | Forgets by retention, prunes. None when `appendOnly`. |
 | `backups-check-<repository>.timer`, `.service` | Checks the repository. |
 | `backups-metrics.service` | Writes the metrics again, at boot and on changes (with `metricsDir`). |
+| `restic-rest-server.service`, `.socket` | The backup server. |
+| `backups-server-setup.service` | Makes clients' passwords, places their repositories, writes the accounts. Boot and changes. |
+| `backups-server-prune-<client>.timer`, `.service` | Forgets the client's old snapshots, prunes. |
+| `backups-server-check-<client>.timer`, `.service` | Checks the client's repository. |
+| `backups-server-metrics.timer`, `.service` | Each client's last snapshot and storage, every 15 minutes. |
 
 `journalctl -u backup-documents` is one item's history: each repository's
 snapshot, new and changed files, data added, and time taken.
@@ -390,6 +451,9 @@ alert). Each signal says something the others don't:
 | An item is stale: no backup to a repository for its job's `staleAfter` (36 hours for `nightly`), counted from when it was declared if it never worked | within a minute | Prometheus: `BackupStale` |
 | A copy is behind: nothing copied for `copy.staleAfter` (36 hours) | within a minute | Prometheus: `BackupCopyBehind` |
 | A repository is over its `budget` | after the next backup, copy or prune measures it | Prometheus: `BackupOverBudget` |
+| The backup server, its setup, a prune or a check failed | at once | firn's unit alerts |
+| A client is silent: no snapshot has arrived for its `staleAfter` (36 hours), counted from when it was declared if none ever did | within 15 minutes | Prometheus: `BackupClientSilent` |
+| A client uses over 80% of its quota | after 15 minutes | Prometheus: `BackupClientNearQuota` |
 
 A failure that goes on becomes stale too: the second alert is the
 escalation. The Grafana "Backups" dashboard shows the time since each item's
@@ -435,6 +499,12 @@ with a `budget`, `stratus_backup_repository_budget_bytes`.
 `backups-metrics.service` writes them all again at boot and whenever items or
 repositories change, so an item that never ran still shows, and the files of
 items no longer declared go.
+
+A backup server writes, per client (`client` label),
+`stratus_backup_server_last_snapshot_timestamp_seconds` (when its newest
+snapshot arrived, read from the file's time, no password needed),
+`_declared_timestamp_seconds`, `_stale_after_seconds`, `_used_bytes` and,
+with a quota, `_quota_bytes`.
 
 ## Options
 
@@ -492,3 +562,25 @@ items no longer declared go.
 | `jobs.<name>.randomizedDelay` | `"0"` | Random delay per start. |
 | `jobs.<name>.staleAfter` | `"36h"` | Its items are stale after this long. |
 | `jobs.<name>.persistent` | `false` | Catch up a missed start at boot. |
+| `server.enable` | `false` | Run a backup server for other machines. |
+| `server.domain` | `backups.<domain>` | Its name, with TLS. |
+| `server.public` | `false` | Reachable from the internet too. |
+| `server.listenAddress` | `"127.0.0.1:8100"` | Where the REST server listens. |
+| `server.dataDir` | `/var/lib/stratus-backup-server/repositories` | The clients' repositories. |
+| `server.stateDir` | `/var/lib/stratus-backup-server` | Passwords made here, the accounts. |
+| `server.appendOnly` | `true` | Clients add, never delete. |
+| `server.clients.<name>.passwordFile` | `null` (made) | Its sign-in password. |
+| `server.clients.<name>.repositoryPasswordFile` | `null` | Its repository's password, to prune and check. |
+| `server.clients.<name>.retention.within` | `"90d"` | Keep every snapshot this recent. |
+| `server.clients.<name>.retention.daily` | `null` | Last of this many days. |
+| `server.clients.<name>.retention.weekly` | `null` | Last of this many weeks. |
+| `server.clients.<name>.retention.monthly` | `12` | Last of this many months. |
+| `server.clients.<name>.retention.yearly` | `2` | Last of this many years. |
+| `server.clients.<name>.prune.schedule` | Sundays 05:00 | When it's pruned. |
+| `server.clients.<name>.prune.maxUnused` | `null` | Unused space a prune may leave. |
+| `server.clients.<name>.check.schedule` | the 15th, 06:00 | When it's checked. |
+| `server.clients.<name>.check.readDataSubset` | `"10%"` | Data read back per check. |
+| `server.clients.<name>.zfs.dataset` | `null` | A ZFS dataset of its own. |
+| `server.clients.<name>.zfs.quota` | `null` | Most it may store. |
+| `server.clients.<name>.zfs.reservation` | `null` | Space kept for it. |
+| `server.clients.<name>.staleAfter` | `"36h"` | Silent after this long without a snapshot. |

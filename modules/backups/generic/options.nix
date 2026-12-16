@@ -557,6 +557,168 @@ in
       '';
     };
 
+    server = {
+      enable = mkEnableOption ''
+        a private backup server: restic's REST server, one repository per
+        client, which clients can add to but not delete from, pruned and
+        checked here
+      '';
+
+      listenAddress = mkOption {
+        type = types.str;
+        default = "127.0.0.1:8100";
+        example = "8100";
+        description = ''
+          Where the REST server listens (systemd socket syntax: a port, or
+          address:port). On loopback by default, for a proxy in front with
+          TLS; clients send their passwords with every request.
+        '';
+      };
+
+      dataDir = mkOption {
+        type = absolute;
+        default = "/var/lib/stratus-backup-server/repositories";
+        description = ''
+          The repositories' folder: each client's is `<dataDir>/<name>`, a
+          folder or its own ZFS dataset mounted there.
+        '';
+      };
+
+      stateDir = mkOption {
+        type = absolute;
+        default = "/var/lib/stratus-backup-server";
+        description = ''
+          Folder for the server's own files: the clients' passwords it
+          made (root-only), and the list of accounts.
+        '';
+      };
+
+      appendOnly = mkOption {
+        type = types.bool;
+        default = true;
+        description = ''
+          Clients can add snapshots and data, never delete or change them:
+          a client that's broken into can't take its history with it. The
+          server prunes instead (`clients.<name>.repositoryPasswordFile`).
+        '';
+      };
+
+      clients = mkOption {
+        type = types.attrsOf (
+          types.submodule {
+            options = {
+              passwordFile = mkOption {
+                type = types.nullOr secretPath;
+                default = null;
+                description = ''
+                  File with the password the client signs in with
+                  (user name: the client's name). null = one made here, in
+                  `<stateDir>/keys/<name>`, root-only, never replaced: give
+                  it to the client (`RESTIC_REST_PASSWORD` in its
+                  repository's `environmentFile`).
+                '';
+              };
+
+              repositoryPasswordFile = mkOption {
+                type = types.nullOr secretPath;
+                default = null;
+                description = ''
+                  File with the client repository's own password (restic's,
+                  not the sign-in): lets the server forget old snapshots,
+                  prune and check. Whoever holds it can read the client's
+                  backups. null = nothing pruned or checked here; with
+                  `appendOnly`, the repository only grows.
+                '';
+              };
+
+              retention = retentionOptions true;
+
+              prune = {
+                schedule = mkOption {
+                  type = types.str;
+                  default = "Sun *-*-* 05:00:00";
+                  description = ''
+                    When old snapshots are forgotten by `retention` and
+                    their data pruned, here (systemd calendar).
+                  '';
+                };
+                maxUnused = mkOption {
+                  type = types.nullOr types.str;
+                  default = null;
+                  description = "Unused space a prune may leave (restic's `--max-unused`); null = restic's default.";
+                };
+              };
+
+              check = {
+                schedule = mkOption {
+                  type = types.str;
+                  default = "*-*-15 06:00:00";
+                  description = "When the repository is checked (systemd calendar).";
+                };
+                readDataSubset = mkOption {
+                  type = types.nullOr types.str;
+                  default = "10%";
+                  description = ''
+                    Share of the stored data read back at each check;
+                    local disks, so more than a client reads remotely.
+                    null = structure only.
+                  '';
+                };
+              };
+
+              zfs = {
+                dataset = mkOption {
+                  type = types.nullOr types.str;
+                  default = null;
+                  example = "tank/backups/laptop";
+                  description = ''
+                    A ZFS dataset of its own for the client's repository,
+                    mounted at `<dataDir>/<name>`; made when missing (its
+                    parent must exist). An existing one mounted elsewhere is
+                    refused, never moved. null = a plain folder.
+                  '';
+                };
+                quota = mkOption {
+                  type = types.nullOr size;
+                  default = null;
+                  example = "500G";
+                  description = ''
+                    Most the client may store. A backup that would go over
+                    fails, loudly, on the client; the server's prune may go
+                    over while it rewrites data. null = no limit.
+                  '';
+                };
+                reservation = mkOption {
+                  type = types.nullOr size;
+                  default = null;
+                  example = "100G";
+                  description = ''
+                    Space kept for the client whatever the others use. null
+                    = none.
+                  '';
+                };
+              };
+
+              staleAfter = mkOption {
+                type = duration;
+                default = "36h";
+                description = ''
+                  The client is silent when no snapshot has arrived for this
+                  long (metric `stratus_backup_server_stale_after_seconds`).
+                '';
+              };
+            };
+          }
+        );
+        default = { };
+        description = ''
+          The client hosts, by name: each signs in with its name and its own
+          password, and sees only its own repository
+          (`rest:https://<server>/<name>/`).
+        '';
+      };
+    };
+
     jobs = mkOption {
       type = types.attrsOf (
         types.submodule {

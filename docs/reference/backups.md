@@ -7,7 +7,8 @@ Every option under `services.stratus.backups`, grouped by the file that declares
 | File | Options | Units and commands |
 |---|---|---|
 | [generic](#generic) | 0 | 16 |
-| [generic/options](#genericoptions) | 55 | 0 |
+| [generic/options](#genericoptions) | 76 | 0 |
+| [stratus](#stratus) | 2 | 0 |
 
 ## generic
 
@@ -556,6 +557,190 @@ retention never applies to them.
 - Type: duration, such as 90d or 1y6m
 - Default: `"30d"`
 
+### `server.appendOnly`
+
+Clients can add snapshots and data, never delete or change them:
+a client that's broken into can't take its history with it. The
+server prunes instead (`clients.<name>.repositoryPasswordFile`).
+
+- Type: boolean
+- Default: `true`
+
+### `server.clients`
+
+The client hosts, by name: each signs in with its name and its own
+password, and sees only its own repository
+(`rest:https://<server>/<name>/`).
+
+- Type: attribute set of (submodule)
+- Default: `{ }`
+
+### `server.clients.<name>.check.readDataSubset`
+
+Share of the stored data read back at each check;
+local disks, so more than a client reads remotely.
+null = structure only.
+
+- Type: null or string
+- Default: `"10%"`
+
+### `server.clients.<name>.check.schedule`
+
+When the repository is checked (systemd calendar).
+
+- Type: string
+- Default: `"*-*-15 06:00:00"`
+
+### `server.clients.<name>.passwordFile`
+
+File with the password the client signs in with
+(user name: the client's name). null = one made here, in
+`<stateDir>/keys/<name>`, root-only, never replaced: give
+it to the client (`RESTIC_REST_PASSWORD` in its
+repository's `environmentFile`).
+
+- Type: null or absolute path to a runtime secret file (a string, outside the Nix store)
+- Default: `null`
+
+### `server.clients.<name>.prune.maxUnused`
+
+Unused space a prune may leave (restic's `--max-unused`); null = restic's default.
+
+- Type: null or string
+- Default: `null`
+
+### `server.clients.<name>.prune.schedule`
+
+When old snapshots are forgotten by `retention` and
+their data pruned, here (systemd calendar).
+
+- Type: string
+- Default: `"Sun *-*-* 05:00:00"`
+
+### `server.clients.<name>.repositoryPasswordFile`
+
+File with the client repository's own password (restic's,
+not the sign-in): lets the server forget old snapshots,
+prune and check. Whoever holds it can read the client's
+backups. null = nothing pruned or checked here; with
+`appendOnly`, the repository only grows.
+
+- Type: null or absolute path to a runtime secret file (a string, outside the Nix store)
+- Default: `null`
+
+### `server.clients.<name>.retention.daily`
+
+Also keep the last snapshot of this many days.
+
+- Type: null or (positive integer, meaning >0)
+- Default: `null`
+
+### `server.clients.<name>.retention.monthly`
+
+Also keep the last snapshot of this many months.
+
+- Type: null or (positive integer, meaning >0)
+- Default: ```6`; off the host `12```
+
+### `server.clients.<name>.retention.weekly`
+
+Also keep the last snapshot of this many weeks.
+
+- Type: null or (positive integer, meaning >0)
+- Default: `null`
+
+### `server.clients.<name>.retention.within`
+
+Keep every snapshot this recent (restic's `--keep-within`): any
+version of a file, deleted or changed, stays restorable at least
+this long. null = no such rule.
+
+- Type: null or duration, such as 90d or 1y6m
+- Default: ```"30d"`; off the host `"90d"```
+- Example: `"90d"`
+
+### `server.clients.<name>.retention.yearly`
+
+Also keep the last snapshot of this many years.
+
+- Type: null or (positive integer, meaning >0)
+- Default: ```null`; off the host `2```
+
+### `server.clients.<name>.staleAfter`
+
+The client is silent when no snapshot has arrived for this
+long (metric `stratus_backup_server_stale_after_seconds`).
+
+- Type: duration, such as 90d or 1y6m
+- Default: `"36h"`
+
+### `server.clients.<name>.zfs.dataset`
+
+A ZFS dataset of its own for the client's repository,
+mounted at `<dataDir>/<name>`; made when missing (its
+parent must exist). An existing one mounted elsewhere is
+refused, never moved. null = a plain folder.
+
+- Type: null or string
+- Default: `null`
+- Example: `"tank/backups/laptop"`
+
+### `server.clients.<name>.zfs.quota`
+
+Most the client may store. A backup that would go over
+fails, loudly, on the client; the server's prune may go
+over while it rewrites data. null = no limit.
+
+- Type: null or size, such as 50M or 2G
+- Default: `null`
+- Example: `"500G"`
+
+### `server.clients.<name>.zfs.reservation`
+
+Space kept for the client whatever the others use. null
+= none.
+
+- Type: null or size, such as 50M or 2G
+- Default: `null`
+- Example: `"100G"`
+
+### `server.dataDir`
+
+The repositories' folder: each client's is `<dataDir>/<name>`, a
+folder or its own ZFS dataset mounted there.
+
+- Type: absolute path
+- Default: `"/var/lib/stratus-backup-server/repositories"`
+
+### `server.enable`
+
+Whether to enable a private backup server: restic's REST server, one repository per
+client, which clients can add to but not delete from, pruned and
+checked here
+.
+
+- Type: boolean
+- Default: `false`
+- Example: `true`
+
+### `server.listenAddress`
+
+Where the REST server listens (systemd socket syntax: a port, or
+address:port). On loopback by default, for a proxy in front with
+TLS; clients send their passwords with every request.
+
+- Type: string
+- Default: `"127.0.0.1:8100"`
+- Example: `"8100"`
+
+### `server.stateDir`
+
+Folder for the server's own files: the clients' passwords it
+made (root-only), and the list of accounts.
+
+- Type: absolute path
+- Default: `"/var/lib/stratus-backup-server"`
+
 ### `stateDir`
 
 Folder for what backups keep between runs: the staging folder
@@ -563,3 +748,22 @@ prepare steps write into, and each item's last results.
 
 - Type: string
 - Default: `"/var/lib/stratus-backups"`
+
+## stratus
+
+[`modules/backups/stratus.nix`](../../modules/backups/stratus.nix)
+
+### `server.domain`
+
+Name the backup server is served under, with TLS.
+
+- Type: string
+- Default: `"backups.${services.stratus.domain}"`
+
+### `server.public`
+
+Reachable from the internet too, for clients elsewhere. Off: the
+LAN only.
+
+- Type: boolean
+- Default: `false`

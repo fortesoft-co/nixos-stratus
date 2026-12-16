@@ -90,6 +90,7 @@
           backups-apps = import ./tests/backups-apps.nix { inherit pkgs self; };
           backups-copies = import ./tests/backups-copies.nix { inherit pkgs self; };
           backups-zfs = import ./tests/backups-zfs.nix { inherit pkgs self; };
+          backups-server = import ./tests/backups-server.nix { inherit pkgs self; };
         };
     };
 }

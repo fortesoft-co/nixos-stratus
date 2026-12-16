@@ -73,6 +73,14 @@ let
       repositories.usb.path = "/mnt/backup/restic";
     };
   };
+  # A backup server alone, no backups of its own.
+  withServer = evalWith {
+    services.stratus.backups.server = {
+      enable = true;
+      clients.laptop.repositoryPasswordFile = "/run/keys/laptop";
+    };
+  };
+  serverRules = map (r: r.alert) withServer.services.stratus.monitoring.watch.backups.rules;
 
   signIn = pkgs.writeText "sign-in.py" ''
     import http.cookiejar, json, sys, urllib.parse, urllib.request
@@ -233,6 +241,24 @@ assert lib.all (u: lib.elem u withBackups.services.firn.alerts.units) [
 ];
 assert withBackups.services.stratus.backups.metricsDir == "/run/stratus-monitoring/textfile";
 assert withBackups.services.stratus.ntfy.alerts.routes.backups.topic == "alerts-backups";
+# A backup server: served under its name, LAN-only, with TLS; its units
+# alert on the backups topic; its own rules, none of the backups'.
+assert withServer.services.firn.web.vhosts ? "backups.example.com";
+assert withServer.services.firn.web.vhosts."backups.example.com".port == 8100;
+assert !withServer.services.firn.web.vhosts."backups.example.com".public;
+assert lib.all (u: lib.elem u withServer.services.firn.alerts.units) [
+  "restic-rest-server.service"
+  "backups-server-setup.service"
+  "backups-server-metrics.service"
+  "backups-server-prune-laptop.service"
+  "backups-server-check-laptop.service"
+];
+assert serverRules == [
+  "BackupClientSilent"
+  "BackupClientNearQuota"
+];
+assert lib.elem "restic-rest-server.service" withServer.services.stratus.ntfy.alerts.routes.backups.units;
+assert withServer.services.stratus.backups.metricsDir == "/run/stratus-monitoring/textfile";
 # Its folders: in stateDir, bind-mounted inside the units.
 assert relocated.services.grafana.dataDir == "/srv/stratus/grafana";
 assert
