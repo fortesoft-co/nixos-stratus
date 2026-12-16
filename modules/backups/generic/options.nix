@@ -271,6 +271,38 @@ in
                 description = "Upload cap to the repository, in KiB/s (restic's `--limit-upload`).";
               };
 
+              zfs = {
+                dataset = mkOption {
+                  type = types.nullOr types.str;
+                  default = null;
+                  example = "tank/restic";
+                  description = ''
+                    The ZFS dataset holding the repository (`path` at or
+                    under where it's mounted): snapshotted by sanoid, so a
+                    bad prune, a deleted folder or a damaged repository can
+                    be read back from before. Only this dataset, never its
+                    children (a replica next to it stays untouched). Also
+                    checked to be mounted before each use. null = no
+                    snapshots.
+                  '';
+                };
+                hourly = mkOption {
+                  type = types.ints.unsigned;
+                  default = 24;
+                  description = "Hourly snapshots of the dataset kept.";
+                };
+                daily = mkOption {
+                  type = types.ints.unsigned;
+                  default = 14;
+                  description = "Daily snapshots of the dataset kept.";
+                };
+                monthly = mkOption {
+                  type = types.ints.unsigned;
+                  default = 3;
+                  description = "Monthly snapshots of the dataset kept.";
+                };
+              };
+
               passwordFile = mkOption {
                 type = types.nullOr secretPath;
                 default = null;
@@ -455,6 +487,20 @@ in
                 description = ''
                   Units using the item's data: stopped while `backup-restore`
                   puts it back, started again after.
+                '';
+              };
+
+              zfsSnapshot = mkOption {
+                type = types.bool;
+                default = false;
+                description = ''
+                  Back up from a ZFS snapshot: every dataset holding or
+                  mounted under `paths` is snapshotted at once, after
+                  `prepare`, and restic reads the snapshot in their place,
+                  so files that change together are copied as they were
+                  together, with nothing stopped. The snapshot is destroyed
+                  after. Fails when a path isn't on ZFS, or another kind of
+                  filesystem is mounted under one.
                 '';
               };
 

@@ -7,7 +7,7 @@ Every option under `services.stratus.backups`, grouped by the file that declares
 | File | Options | Units and commands |
 |---|---|---|
 | [generic](#generic) | 0 | 16 |
-| [generic/options](#genericoptions) | 50 | 0 |
+| [generic/options](#genericoptions) | 55 | 0 |
 
 ## generic
 
@@ -198,6 +198,19 @@ puts it back, started again after.
     "myapp.service"
   ]
   ```
+
+### `items.<name>.zfsSnapshot`
+
+Back up from a ZFS snapshot: every dataset holding or
+mounted under `paths` is snapshotted at once, after
+`prepare`, and restic reads the snapshot in their place,
+so files that change together are copied as they were
+together, with nothing stopped. The snapshot is destroyed
+after. Fails when a path isn't on ZFS, or another kind of
+filesystem is mounted under one.
+
+- Type: boolean
+- Default: `false`
 
 ### `jobs`
 
@@ -498,6 +511,41 @@ A repository elsewhere, in restic's form:
 - Type: null or string
 - Default: `null`
 - Example: `"rest:https://backups.example.com/host"`
+
+### `repositories.<name>.zfs.daily`
+
+Daily snapshots of the dataset kept.
+
+- Type: unsigned integer, meaning >=0
+- Default: `14`
+
+### `repositories.<name>.zfs.dataset`
+
+The ZFS dataset holding the repository (`path` at or
+under where it's mounted): snapshotted by sanoid, so a
+bad prune, a deleted folder or a damaged repository can
+be read back from before. Only this dataset, never its
+children (a replica next to it stays untouched). Also
+checked to be mounted before each use. null = no
+snapshots.
+
+- Type: null or string
+- Default: `null`
+- Example: `"tank/restic"`
+
+### `repositories.<name>.zfs.hourly`
+
+Hourly snapshots of the dataset kept.
+
+- Type: unsigned integer, meaning >=0
+- Default: `24`
+
+### `repositories.<name>.zfs.monthly`
+
+Monthly snapshots of the dataset kept.
+
+- Type: unsigned integer, meaning >=0
+- Default: `3`
 
 ### `safetyBackupRetention`
 

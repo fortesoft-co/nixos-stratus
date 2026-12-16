@@ -48,6 +48,7 @@ let
     maxUnused = d.prune.maxUnused;
     inherit (d) budget;
     copyStaleAfter = d.copy.staleAfter;
+    zfsDataset = d.zfs.dataset;
     # A copy's source: created first, so the copy shares its chunking.
     from = if d.copyFrom != null then repoSpec d.copyFrom cfg.repositories.${d.copyFrom} else null;
   };
@@ -107,6 +108,7 @@ let
       units
       repositories
       inventory
+      zfsSnapshot
       ;
     prepare = prepareScript name item;
     restore = restoreScript name item;
@@ -132,7 +134,8 @@ let
       pkgs.systemd
       pkgs.coreutils
     ]
-    ++ remoteTools;
+    ++ remoteTools
+    ++ zfsTools;
     text = ''exec ${python} -I ${script} restore ${allSpec} "$@"'';
   };
 
@@ -151,6 +154,25 @@ let
   known =
     item: map (d: cfg.repositories.${d}) (filter (d: cfg.repositories ? ${d}) item.repositories);
   anyRemote = any remote (attrValues cfg.repositories);
+  # ZFS: snapshots of items (A) and of repositories' datasets (B).
+  zfsRepos = filterAttrs (_: d: d.zfs.dataset != null) cfg.repositories;
+  zfsItems = filterAttrs (_: i: i.zfsSnapshot) items;
+  usesZfs = zfsRepos != { } || zfsItems != { };
+  zfsTools = optionals usesZfs [
+    config.boot.zfs.package
+    pkgs.util-linux
+  ];
+  zfsDatasets = map (d: d.zfs.dataset) (attrValues zfsRepos);
+  sharedDatasets = unique (filter (ds: count (x: x == ds) zfsDatasets > 1) zfsDatasets);
+  remoteZfs = attrNames (filterAttrs (_: d: d.path == null) zfsRepos);
+  # Every unit here: after ZFS's own mounts, which systemd doesn't wait for
+  # through RequiresMountsFor.
+  unitNames =
+    map (n: "backups-init-${n}") (attrNames cfg.repositories)
+    ++ map (n: "backups-check-${n}") (attrNames cfg.repositories)
+    ++ map (n: "backups-prune-${n}") (attrNames pruned)
+    ++ map (n: "backups-copy-${n}") (attrNames copies)
+    ++ map (n: "backup-${n}") (attrNames items);
   # sftp: needs ssh, rclone: rclone.
   remoteTools =
     optional anyRemote pkgs.openssh
@@ -180,7 +202,8 @@ let
       pkgs.systemd
       pkgs.coreutils
     ]
-    ++ remoteTools;
+    ++ remoteTools
+    ++ zfsTools;
     serviceConfig = {
       Type = "oneshot";
       UMask = "0077";
@@ -255,6 +278,20 @@ in
         message = "services.stratus.backups.items: ${concatStringsSep ", " toCopies} list ${concatStringsSep ", " listedCopies}, which copy another repository: a copy gets its items from the repository it copies.";
       }
       {
+        assertion = !usesZfs || config.boot.zfs.enabled;
+        message = "services.stratus.backups: ${
+          concatStringsSep ", " (attrNames zfsRepos ++ attrNames zfsItems)
+        } use ZFS snapshots, but ZFS isn't enabled (boot.supportedFilesystems.zfs).";
+      }
+      {
+        assertion = remoteZfs == [ ];
+        message = "services.stratus.backups.repositories: ${concatStringsSep ", " remoteZfs}: zfs.dataset is for a repository on this host (with a path).";
+      }
+      {
+        assertion = sharedDatasets == [ ];
+        message = "services.stratus.backups.repositories: ${concatStringsSep ", " sharedDatasets} hold more than one repository: give each its own dataset.";
+      }
+      {
         assertion = noPaths == [ ];
         message = "services.stratus.backups.items: ${concatStringsSep ", " noPaths} have no paths and no prepare step.";
       }
@@ -281,7 +318,34 @@ in
     ]
     ++ optional (cfg.metricsDir != null) "d ${cfg.metricsDir} 0755 root root -";
 
+    # The repositories' own datasets, never their children: a replica
+    # received next to them must not get snapshots of its own, or its next
+    # incremental receive fails.
+    services.sanoid = mkIf (zfsRepos != { }) {
+      enable = true;
+      datasets = listToAttrs (
+        mapAttrsToList (
+          _: d:
+          nameValuePair d.zfs.dataset {
+            autosnap = true;
+            autoprune = true;
+            recursive = false;
+            frequently = 0;
+            inherit (d.zfs) hourly daily monthly;
+            weekly = 0;
+            yearly = 0;
+          }
+        ) zfsRepos
+      );
+    };
+
     systemd.services = mkMerge [
+      (optionalAttrs config.boot.zfs.enabled (
+        genAttrs unitNames (_: {
+          after = [ "zfs-mount.service" ];
+        })
+      ))
+
       # The metric files, written again at boot and on every change of
       # items or repositories: the folder may be in memory, and an item
       # that never ran must show (as declared, and from when).

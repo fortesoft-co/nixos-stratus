@@ -91,6 +91,8 @@ An item is what's backed up together, in one snapshot:
   reverse of `prepare`: `$BACKUP_STAGING` is the restored prepare output (the
   dump to load).
 - **`units`**: units using the item's data, stopped while it's restored.
+- **`zfsSnapshot`**: back up from a ZFS snapshot of its paths (see
+  [ZFS](#zfs)).
 - **`stopUnits`**: units stopped during the backup and started after. The last
   resort, for data with no safe way to copy it while running.
 - **`repositories`**: where it goes: by default, every repository taking its
@@ -127,7 +129,8 @@ own password: a file you give (`passwordFile`), or one made for it in
 
 - **Nothing touches a repository whose disk isn't mounted.** The disk is
   found from `fileSystems` (`mountPoint`); set it for one `fileSystems`
-  doesn't know, such as a ZFS dataset with its own mountpoint. Otherwise a
+  doesn't know, or give a ZFS dataset (`zfs.dataset`, see [ZFS](#zfs)), which
+  is checked to be mounted before each use. Otherwise a
   disk that failed to mount would get a new, empty repository written under
   its mount point, hidden once the disk mounts, or mixed into the real one
   if it mounts mid-backup.
@@ -210,6 +213,61 @@ restic -r … dump latest /music.inventory.jsonl --tag inventory:music
 
 Restoring from a copy is restoring from any repository:
 `backup-restore documents --from offsite`.
+
+## ZFS
+
+Two kinds of ZFS snapshots, each opt-in, each needing ZFS on the host.
+
+**An item backed up from a snapshot** (`zfsSnapshot`). After `prepare`, every
+dataset holding or mounted under the item's paths is snapshotted, all in one
+command, so they're taken at the same moment. restic then runs in a mount
+namespace of its own where the paths show the snapshot: files that change
+together are backed up as they were together, nothing is stopped, the host
+never sees the snapshot mounted, and the snapshot is destroyed after. The
+snapshots keep the item's paths, so restoring is as usual. It's a third way to
+make data safe to copy, after an app's own export (`prepare`) and before
+stopping it (`stopUnits`); with `stopUnits` too, the units start again as soon
+as the snapshot is taken. A path not on ZFS, or another kind of filesystem
+mounted under one, fails the item rather than backing up something else.
+
+```nix
+items.documents = {
+  paths = [ "/srv/documents" ];
+  zfsSnapshot = true;
+};
+```
+
+**A repository's dataset snapshotted** (`zfs.dataset`). sanoid snapshots the
+dataset holding the repository: 24 hourly, 14 daily and 3 monthly snapshots
+kept (`zfs.hourly`, `zfs.daily`, `zfs.monthly`). A bad prune, a deleted
+folder or a damaged repository can then be read back from before: the
+snapshot is a repository itself, read-only.
+
+```nix
+repositories.usb = {
+  path = "/mnt/backup/restic";
+  zfs.dataset = "backup/restic";
+};
+```
+
+```sh
+zfs list -t snapshot backup/restic
+restic -r /mnt/backup/restic/.zfs/snapshot/<snapshot> --no-lock snapshots
+```
+
+- **Only that dataset**, never its children or the pool: a replica received
+  next to it (`zfs receive`) must have no snapshots of its own, or its next
+  incremental receive fails. Give each repository a dataset of its own; one
+  dataset holding two is refused.
+- **The dataset must be mounted and hold the repository** (`path` at or under
+  where it's mounted), checked before every use; otherwise nothing is
+  touched.
+- It goes into NixOS's `services.sanoid`, next to any datasets of your own.
+  Deleted data stays on disk until the last snapshot holding it goes, up to
+  three months by default.
+- Snapshots on the same host guard against mistakes, not against someone
+  with root on it: that's what an append-only repository off the host is
+  for.
 
 ## The recovery secret
 
@@ -402,6 +460,10 @@ items no longer declared go.
 | `repositories.<name>.copy.staleAfter` | `"36h"` | A copy is behind after this long. |
 | `repositories.<name>.passwordFile` | made in `keysDir` | The repository's password. |
 | `repositories.<name>.mountPoint` | from `fileSystems` | Where its disk is mounted. |
+| `repositories.<name>.zfs.dataset` | `null` | Its ZFS dataset, snapshotted by sanoid. |
+| `repositories.<name>.zfs.hourly` | `24` | Hourly dataset snapshots kept. |
+| `repositories.<name>.zfs.daily` | `14` | Daily dataset snapshots kept. |
+| `repositories.<name>.zfs.monthly` | `3` | Monthly dataset snapshots kept. |
 | `repositories.<name>.retention.within` | `"30d"`; off the host `"90d"` | Keep every snapshot this recent. |
 | `repositories.<name>.retention.daily` | `null` | Last of this many days. |
 | `repositories.<name>.retention.weekly` | `null` | Last of this many weeks. |
@@ -422,6 +484,7 @@ items no longer declared go.
 | `items.<name>.restore` | `""` | Shell run after a restore, loading `$BACKUP_STAGING`. |
 | `items.<name>.units` | `[ ]` | Stopped while the item is restored. |
 | `items.<name>.stopUnits` | `[ ]` | Stopped during the backup. |
+| `items.<name>.zfsSnapshot` | `false` | Back up from a ZFS snapshot of its paths. |
 | `items.<name>.repositories` | every repository taking its tier | Where it goes. |
 | `items.<name>.inventory` | `false` | Also keep a listing of its files, `critical`. |
 | `items.<name>.job` | `"nightly"` | Which schedule runs it. |

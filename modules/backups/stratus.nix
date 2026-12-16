@@ -1,9 +1,9 @@
 # Backups on stratus, watched: a failed unit (an item, a copy, a prune, a
-# check, a repository that won't open) alerts at once through firn's unit
-# alerts, with its journal; Prometheus alerts when an item or a copy has
-# gone stale (including one that never ran) and when a repository is over
-# its budget. All of it on the `alerts-backups` topic, and a Grafana
-# "Backups" dashboard.
+# check, a repository that won't open, sanoid snapshotting a repository's
+# dataset) alerts at once through firn's unit alerts, with its journal;
+# Prometheus alerts when an item or a copy has gone stale (including one
+# that never ran) and when a repository is over its budget. All of it on
+# the `alerts-backups` topic, and a Grafana "Backups" dashboard.
 {
   config,
   lib,
@@ -21,6 +21,8 @@ let
   repos = attrNames cfg.repositories;
   copies = attrNames (filterAttrs (_: r: r.copyFrom != null) cfg.repositories);
   pruned = attrNames (filterAttrs (_: r: !r.appendOnly) cfg.repositories);
+  # Snapshots of repositories' datasets.
+  sanoid = any (r: r.zfs.dataset != null) (attrValues cfg.repositories);
   units =
     map (n: "backup-${n}.service") items
     ++ map (n: "backups-${n}.service") (
@@ -28,7 +30,8 @@ let
       ++ map (r: "check-${r}") repos
       ++ map (r: "prune-${r}") pruned
       ++ map (r: "copy-${r}") copies
-    );
+    )
+    ++ optional sanoid "sanoid.service";
 
   rule = alert: severity: expr: summary: description: {
     inherit alert expr;
@@ -49,7 +52,8 @@ in
         units = [
           "backup-*"
           "backups-*"
-        ];
+        ]
+        ++ optional sanoid "sanoid.service";
         watch = [ "backups" ];
       };
 

@@ -32,6 +32,7 @@ import fcntl
 import fnmatch
 import json
 import os
+import shlex
 import shutil
 import subprocess
 import sys
@@ -52,15 +53,31 @@ class DestError(Exception):
     pass
 
 
+BARE_MOUNT = (" (a repository written under a bare mount point ends up hidden, or mixed"
+              " into the real one when the disk mounts)")
+
+
 def mounted(d):
-    """The repository's disk is mounted, or it lives on the root filesystem."""
+    """The repository's disk is mounted, or it lives on the root filesystem;
+    on ZFS, its dataset is mounted and holds it."""
     mp = d["mountPoint"]
     if mp and not os.path.ismount(mp):
-        raise DestError(
-            f"{d['name']}: {mp} isn't mounted, so {d['repository']} isn't touched"
-            " (a repository written under a bare mount point ends up hidden, or mixed"
-            " into the real one when the disk mounts)"
-        )
+        raise DestError(f"{d['name']}: {mp} isn't mounted, so {d['repository']} isn't touched" + BARE_MOUNT)
+    ds = d.get("zfsDataset")
+    if ds:
+        r = subprocess.run(["zfs", "get", "-H", "-p", "-o", "value", "mounted,mountpoint", ds],
+                           capture_output=True, text=True)
+        if r.returncode != 0:
+            raise DestError(f"{d['name']}: no ZFS dataset {ds}: {r.stderr.strip()}")
+        is_mounted, where = r.stdout.split("\n")[:2]
+        if is_mounted != "yes":
+            raise DestError(f"{d['name']}: the dataset {ds} isn't mounted, so {d['repository']} isn't touched" + BARE_MOUNT)
+        if not under(d["repository"], where):
+            raise DestError(f"{d['name']}: {d['repository']} isn't in the dataset {ds} (mounted at {where})")
+
+
+def under(path, top):
+    return top == "/" or path == top or path.startswith(top.rstrip("/") + "/")
 
 
 # restic's exit codes (0.17 on): no repository there; wrong password.
@@ -109,13 +126,13 @@ def credentials(d):
     return env
 
 
-def restic(spec, d, *args, password=None, capture=False, check=True, input=None):
+def restic(spec, d, *args, password=None, capture=False, check=True, input=None, wrap=()):
     env = dict(os.environ)
     env.update(credentials(d))
     env["RESTIC_REPOSITORY"] = d["repository"]
     env["RESTIC_PASSWORD_FILE"] = password or d["passwordFile"]
     env["RESTIC_CACHE_DIR"] = spec["cacheDir"]
-    cmd = [spec["restic"], "--retry-lock", "2h"]
+    cmd = [*wrap, spec["restic"], "--retry-lock", "2h"]
     if d.get("limitUpload"):
         cmd += ["--limit-upload", str(d["limitUpload"])]
     cmd += args
@@ -243,10 +260,10 @@ def usable(spec, d):
         raise DestError(f"{d['name']}: the password file {d['passwordFile']} doesn't exist")
 
 
-def backup_to(spec, item, d, args):
+def backup_to(spec, item, d, args, wrap=()):
     usable(spec, d)
     start = time.time()
-    r = restic(spec, d, *args, capture=True, check=False)
+    r = restic(spec, d, *args, capture=True, check=False, wrap=wrap)
     summary = {}
     for line in r.stdout.splitlines():
         try:
@@ -335,6 +352,83 @@ def start_units(units):
         subprocess.run(["systemctl", "start", unit])
 
 
+class ZfsSnapshot:
+    """The item's paths as of one moment: every ZFS dataset holding or
+    mounted under them snapshotted at once, and a wrapper that runs a
+    command in a mount namespace of its own where the paths show the
+    snapshot (same paths, so restic records them as usual)."""
+
+    def __init__(self, spec, item):
+        self.item = item
+        self.name = f"stratus-backup-{item['name']}"
+        self.dir = os.path.join(spec["stateDir"], "zfs", item["name"])
+        self.datasets = []
+        self.wrap = ()
+
+    def __enter__(self):
+        out = subprocess.run(["findmnt", "-J", "-l", "-o", "TARGET,SOURCE,FSTYPE"],
+                             capture_output=True, text=True, check=True).stdout
+        mounts = json.loads(out)["filesystems"]
+        zfs = [m for m in mounts if m["fstype"] == "zfs"]
+        script = ["set -eu"]
+        ops = []  # (target, how): mounted shallow to deep
+        for path in self.item["paths"]:
+            # The deepest mount holding it; of several on one place, the
+            # last (the one seen).
+            holder = max((m for m in mounts if under(path, m["target"])),
+                         key=lambda m: (len(m["target"]), mounts.index(m)))
+            if holder["fstype"] != "zfs":
+                raise PrepareFailed(f"{self.item['name']}: {path} isn't on ZFS ({holder['fstype']} at {holder['target']}), so it can't be snapshotted")
+            other = [m for m in mounts if m["target"] != path and under(m["target"], path) and m["fstype"] != "zfs"]
+            if other:
+                raise PrepareFailed(f"{self.item['name']}: {other[0]['target']} ({other[0]['fstype']}) is mounted under {path} and isn't ZFS: it can't be in the snapshot")
+            ops.append((path, holder))
+            ops += [(m["target"], m) for m in zfs if m["target"] != path and under(m["target"], path)]
+        self.datasets = sorted({m["source"] for _, m in ops})
+        try:
+            self.take(ops, script)
+        except BaseException:
+            self.__exit__()
+            raise
+        return self
+
+    def take(self, ops, script):
+        # Left over from a run that was killed.
+        self.destroy()
+        # One command: the snapshots are taken together, in one transaction.
+        r = subprocess.run(["zfs", "snapshot", *(f"{ds}@{self.name}" for ds in self.datasets)],
+                           capture_output=True, text=True)
+        if r.returncode != 0:
+            raise PrepareFailed(f"{self.item['name']}: the ZFS snapshot failed: {r.stderr.strip()}")
+        os.makedirs(self.dir, mode=0o700, exist_ok=True)
+        seen = set()
+        for target, m in sorted(ops, key=lambda o: o[0].count("/")):
+            if target in seen:
+                continue
+            seen.add(target)
+            # The snapshot in an empty folder aside (ZFS mounts only on
+            # those), then its part at the path over the path.
+            snap = shlex.quote(f"{m['source']}@{self.name}")
+            aside = os.path.join(self.dir, str(len(seen)))
+            os.makedirs(aside, exist_ok=True)
+            part = os.path.normpath(os.path.join(aside, os.path.relpath(target, m["target"])))
+            script.append(f"mount -t zfs -o ro {snap} {shlex.quote(aside)}")
+            script.append(f"mount --bind {shlex.quote(part)} {shlex.quote(target)}")
+        script.append('exec "$@"')
+        self.wrap = ("unshare", "--mount", "--propagation", "private", "--", "/bin/sh", "-c", "\n".join(script), "sh")
+        log(f"{self.item['name']}: backing up from the ZFS snapshot {', '.join(f'{ds}@{self.name}' for ds in self.datasets)}")
+
+    def destroy(self):
+        for ds in self.datasets:
+            snap = f"{ds}@{self.name}"
+            if subprocess.run(["zfs", "list", "-H", "-t", "snapshot", snap], capture_output=True).returncode == 0:
+                subprocess.run(["zfs", "destroy", snap], check=True)
+
+    def __exit__(self, *exc):
+        self.destroy()
+        shutil.rmtree(self.dir, ignore_errors=True)
+
+
 def backup_item(spec, item, repos, kind):
     """Back the item up to repos; {repository: (ok, summary, duration)}.
 
@@ -362,15 +456,22 @@ def backup_item(spec, item, repos, kind):
 
         stopped = stop_units(item["stopUnits"])
         args = item_args(item, staging, filelist, kind)
-        for d in repos:
-            try:
-                summary, duration = backup_to(spec, item, d, args)
-                if item["inventory"] and kind == "scheduled":
-                    write_inventory(spec, item, d, summary["snapshot_id"])
-                results[d["name"]] = (True, summary, duration)
-            except DestError as e:
-                print(str(e), file=sys.stderr, flush=True)
-                results[d["name"]] = (False, {}, 0)
+        with ZfsSnapshot(spec, item) if item["zfsSnapshot"] else contextlib.nullcontext() as snap:
+            wrap = ()
+            if snap:
+                # The snapshot is taken: the units can run again.
+                start_units(stopped)
+                stopped = []
+                wrap = snap.wrap
+            for d in repos:
+                try:
+                    summary, duration = backup_to(spec, item, d, args, wrap)
+                    if item["inventory"] and kind == "scheduled":
+                        write_inventory(spec, item, d, summary["snapshot_id"])
+                    results[d["name"]] = (True, summary, duration)
+                except DestError as e:
+                    print(str(e), file=sys.stderr, flush=True)
+                    results[d["name"]] = (False, {}, 0)
         if filelist:
             os.unlink(filelist)
     finally:
