@@ -111,6 +111,19 @@ assert
   in
   c.services.firn.alerts.urlsFile == "/run/mine"
   && c.systemd.services."firn-alert-failed@".requires == [ "stratus-ntfy-alerts-token.service" ];
+# Loopback, where the host's alerts come from, isn't rate limited; unless
+# the tunnel's requests come from loopback too.
+assert n.visitor-request-limit-exempt-hosts == "127.0.0.1/32,::1/128";
+assert
+  let
+    c = evalWith {
+      services.stratus.ntfy.public = true;
+      services.firn.web.realIp.header = null;
+    };
+  in
+  !(c.services.ntfy-sh.settings ? visitor-request-limit-exempt-hosts)
+  && lib.any (lib.hasInfix "Loopback is left") c.warnings;
+assert (evalWith { services.stratus.ntfy.public = true; }).services.ntfy-sh.settings ? visitor-request-limit-exempt-hosts;
 # Public: through the tunnel.
 assert lib.elem "ntfy" (evalWith { services.stratus.ntfy.public = true; }).services.stratus.publicApps;
 # Its folder: ntfy/ in the foundation's stateDir, with a fixed user.
@@ -313,6 +326,24 @@ pkgs.testers.runNixOSTest {
         codes = [machine.succeed(guess) for _ in range(22)]
         assert codes[:21] == ["401"] * 21 and codes[21] == "429", codes
         machine.succeed("journalctl -u nginx | grep -q 'limiting requests.*client: 203.0.113.60'")
+
+    with subtest("loopback isn't rate limited, and nobody else can claim it"):
+        # ntfy lets an address 60 requests at once, then one every 5s.
+        poll = f"{alice} -o /dev/null -w '%{{http_code}}\\n' '{url}/alerts/json?poll=1'"
+        out = machine.succeed(f"for i in $(seq 80); do curl -s {poll}; done")
+        assert out.split() == ["200"] * 80, out
+        # Through nginx, from a LAN address (firn web doesn't limit the
+        # LAN, so any 429 is ntfy's), saying it's loopback.
+        poll = (
+            f"{alice} -o /dev/null -w '%{{http_code}}\\n'"
+            " -H 'CF-Connecting-IP: 10.0.0.7' -H 'X-Forwarded-For: 127.0.0.1'"
+            " --resolve ntfy.example.com:443:127.0.0.1 'https://ntfy.example.com/alerts/json?poll=1'"
+        )
+        out = machine.succeed(f"for i in $(seq 80); do curl -sk {poll}; done").split()
+        assert out[:55] == ["200"] * 55 and out[-1] == "429", out
+        # ntfy's own refusal (42901, too many requests), not nginx's.
+        body = machine.succeed("curl -sk " + poll.replace("-o /dev/null", ""))
+        assert '"code":42901' in body, body
 
     with subtest("passwords reach ntfy only as hashes, in a root-only file"):
         assert machine.succeed(f"stat -c '%a %U' {env_file}").strip() == "600 root"

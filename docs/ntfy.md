@@ -29,6 +29,13 @@ firn web's `strict` rate limit, on top of ntfy's own limit on failed
 logins; everything else is on the `default` level
 ([firn's rate limits](https://github.com/fortesoft-co/nixos-firn/blob/main/docs/web.md#rate-limits)).
 
+ntfy's own request limits count by address, and loopback is exempt, so a
+burst of the host's alerts is never turned away. Nobody else can claim
+loopback: through nginx, ntfy takes the address nginx adds to
+X-Forwarded-For, not one a client sends. The exception is a public ntfy with
+firn web's `realIp.header` null, where every tunnel request comes from
+loopback; there loopback stays limited, with a warning.
+
 ## Accounts
 
 ntfy's apps sign in to ntfy itself, so it has its own accounts, separate from

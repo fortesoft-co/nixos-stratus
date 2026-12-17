@@ -463,22 +463,20 @@ pkgs.testers.runNixOSTest {
     with subtest("failed units show, from the host's exporter"):
         assert query("node_systemd_unit_state{name=\"prometheus.service\",state=\"active\"}")[0]["value"][1] == "1"
 
-    # Every poll waits first: ntfy limits requests per address, and the
-    # alerts published over loopback share this one's.
     def titles(topic):
-        out = machine.succeed(f"sleep 4; curl -sf {reader} 'http://127.0.0.1:2586/{topic}/json?poll=1'")
+        out = machine.succeed(f"curl -sf {reader} 'http://127.0.0.1:2586/{topic}/json?poll=1'")
         return [json.loads(l) for l in out.splitlines()]
 
     with subtest("a firing alert reaches the topic with all, urgent, and its app's"):
         machine.wait_until_succeeds(
-            f"sleep 4; curl -sf {reader} 'http://127.0.0.1:2586/alerts/json?poll=1' | grep -F 'The test alert fires'",
+            f"curl -sf {reader} 'http://127.0.0.1:2586/alerts/json?poll=1' | grep -F 'The test alert fires'",
             timeout=300,
         )
         m = next(m for m in titles("alerts") if m.get("title") == "The test alert fires")
         assert m["priority"] == 5, m
         assert m["message"] == "It always does.", m
         machine.wait_until_succeeds(
-            f"sleep 4; curl -sf {reader} 'http://127.0.0.1:2586/alerts-testapp/json?poll=1' | grep -F 'The test alert fires'",
+            f"curl -sf {reader} 'http://127.0.0.1:2586/alerts-testapp/json?poll=1' | grep -F 'The test alert fires'",
             timeout=60,
         )
         assert not any(m.get("title") == "The test alert fires" for m in titles("alerts-host"))
@@ -486,7 +484,7 @@ pkgs.testers.runNixOSTest {
     with subtest("an alert no app claims goes to the host's topic, low for info"):
         # The VM has just started: HostRebooted fires.
         machine.wait_until_succeeds(
-            f"sleep 4; curl -sf {reader} 'http://127.0.0.1:2586/alerts-host/json?poll=1' | grep -F 'The host restarted'",
+            f"curl -sf {reader} 'http://127.0.0.1:2586/alerts-host/json?poll=1' | grep -F 'The host restarted'",
             timeout=300,
         )
         m = next(m for m in titles("alerts-host") if m.get("title") == "The host restarted")
@@ -499,7 +497,7 @@ pkgs.testers.runNixOSTest {
         machine.wait_for_unit("backups-init-local.service")
         machine.fail("systemctl start backup-fails.service")
         machine.wait_until_succeeds(
-            f"sleep 4; curl -sf {reader} 'http://127.0.0.1:2586/alerts-backups/json?poll=1' | grep -F 'backup-fails.service failed'",
+            f"curl -sf {reader} 'http://127.0.0.1:2586/alerts-backups/json?poll=1' | grep -F 'backup-fails.service failed'",
             timeout=120,
         )
         m = next(m for m in titles("alerts-backups") if "backup-fails.service failed" in m.get("title", ""))
@@ -519,7 +517,7 @@ pkgs.testers.runNixOSTest {
             " && systemctl restart backups-metrics.service"
         )
         out = machine.wait_until_succeeds(
-            f"sleep 4; curl -sf {reader} 'http://127.0.0.1:2586/alerts-backups/json?poll=1' | grep -F 'isn'",
+            f"curl -sf {reader} 'http://127.0.0.1:2586/alerts-backups/json?poll=1' | grep -F 'isn'",
             timeout=300,
         )
         assert "never isn" in out, out
@@ -529,7 +527,7 @@ pkgs.testers.runNixOSTest {
     with subtest("a repository over its budget alerts; the backup still works"):
         machine.succeed("systemctl start backup-small.service")
         machine.wait_until_succeeds(
-            f"sleep 4; curl -sf {reader} 'http://127.0.0.1:2586/alerts-backups/json?poll=1' | grep -F 'local is over its budget'",
+            f"curl -sf {reader} 'http://127.0.0.1:2586/alerts-backups/json?poll=1' | grep -F 'local is over its budget'",
             timeout=300,
         )
         out = machine.succeed("cat /run/stratus-monitoring/textfile/backups-repo-local.prom")

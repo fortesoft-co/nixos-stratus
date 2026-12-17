@@ -28,6 +28,16 @@ let
   active = filterAttrs (_: u: u.passwordFile != null || u.tokens != { }) cfg.users;
   alertsOn = cfg.alerts.enable && cfg.alerts.tokenFile != null;
 
+  # ntfy counts requests per address, and stratus's accounts have no tier,
+  # so everything published over loopback (the host's alerts, monitoring's)
+  # shares one count: a burst of alerts would be turned away. Loopback is
+  # exempt, which is safe as long as only the host's own programs come from
+  # it. Through nginx, ntfy takes the last X-Forwarded-For address, the one
+  # nginx adds, so a client can't claim loopback. A public vhost with
+  # firn web's realIp.header null is the exception: there every tunnel
+  # request reaches nginx from loopback.
+  tunnelAsLoopback = cfg.public && config.services.firn.web.realIp.header == null;
+
   access =
     concatLists (
       mapAttrsToList (
@@ -169,8 +179,17 @@ in
           enable-login = stratusDefault true;
           enable-signup = stratusDefault false;
           auth-access = access;
+          visitor-request-limit-exempt-hosts = mkIf (!tunnelAsLoopback) (
+            stratusDefault "127.0.0.1/32,::1/128"
+          );
         };
       };
+
+      warnings = optional tunnelAsLoopback ''
+        services.stratus.ntfy: ntfy is public and services.firn.web.realIp.header
+        is null, so tunnel requests come from loopback. Loopback is left
+        under ntfy's rate limits, and a burst of the host's alerts may be
+        turned away.'';
 
       # The declared accounts, written as root (+) at every start of ntfy,
       # so it always starts on the current files. systemd reads the
