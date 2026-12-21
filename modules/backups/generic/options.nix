@@ -185,6 +185,45 @@ in
                 '';
               };
 
+              ssh = {
+                keyFile = mkOption {
+                  type = types.nullOr secretPath;
+                  default = null;
+                  example = "/run/secrets/backup-offsite-ssh";
+                  description = ''
+                    The private key that signs in over SSH, for an
+                    `sftp:` url or `ssh.rcloneServe`; root's alone. Nothing
+                    else of root's SSH setup is used.
+                  '';
+                };
+
+                hostKeys = mkOption {
+                  type = types.listOf types.str;
+                  default = [ ];
+                  example = [ "ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAA…" ];
+                  description = ''
+                    The server's public host keys (`ssh-keyscan -p <port>
+                    <host>`, checked against what the provider publishes):
+                    the only ones accepted, so another server answering in
+                    its place is refused. Needed with `ssh.keyFile`.
+                  '';
+                };
+
+                rcloneServe = mkOption {
+                  type = types.nullOr types.str;
+                  default = null;
+                  example = "ssh://backup@backups.example.com:23";
+                  description = ''
+                    An SSH server where the key's forced command is
+                    `rclone serve restic --stdio`, given as
+                    `ssh://user@host:port`. With `--append-only` in that
+                    forced command (in the server's `authorized_keys`), the
+                    server enforces append-only, as a Hetzner Storage Box
+                    does. `url` is then `rclone:`.
+                  '';
+                };
+              };
+
               offsite = mkOption {
                 type = types.bool;
                 default = config.url != null;

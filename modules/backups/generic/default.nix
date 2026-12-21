@@ -49,6 +49,18 @@ let
     inherit (d) budget;
     copyStaleAfter = d.copy.staleAfter;
     zfsDataset = d.zfs.dataset;
+    ssh =
+      if d.ssh.keyFile != null then
+        {
+          inherit (d.ssh) keyFile rcloneServe;
+          # Any name: the file is this repository's alone, so its keys are
+          # what's checked, whatever host and port the url gives.
+          knownHosts = pkgs.writeText "backups-${name}-known-hosts" (
+            concatMapStrings (k: "* ${k}\n") d.ssh.hostKeys
+          );
+        }
+      else
+        null;
     # A copy's source: created first, so the copy shares its chunking.
     from = if d.copyFrom != null then repoSpec d.copyFrom cfg.repositories.${d.copyFrom} else null;
   };
@@ -173,10 +185,10 @@ let
     ++ map (n: "backups-prune-${n}") (attrNames pruned)
     ++ map (n: "backups-copy-${n}") (attrNames copies)
     ++ map (n: "backup-${n}") (attrNames items);
-  # sftp: needs ssh, rclone: rclone.
+  # sftp: and rcloneServe need ssh, rclone: otherwise rclone.
   remoteTools =
     optional anyRemote pkgs.openssh
-    ++ optional (any (d: remote d && hasPrefix "rclone:" d.url) (
+    ++ optional (any (d: remote d && hasPrefix "rclone:" d.url && d.ssh.rcloneServe == null) (
       attrValues cfg.repositories
     )) pkgs.rclone;
   network =
@@ -229,6 +241,27 @@ let
   unknownJobs = unique (filter (j: !(cfg.jobs ? ${j})) (map (i: i.job) (attrValues items)));
   noRepos = attrNames (filterAttrs (_: i: i.repositories == [ ]) items);
   noPaths = attrNames (filterAttrs (_: i: i.paths == [ ] && i.prepare == "") items);
+  # SSH: sftp: and rcloneServe sign in with a declared key, and accept only
+  # the declared host keys.
+  sshUrl = d: d.url != null && (hasPrefix "sftp:" d.url || d.ssh.rcloneServe != null);
+  sshMissing = attrNames (
+    filterAttrs (_: d: sshUrl d && (d.ssh.keyFile == null || d.ssh.hostKeys == [ ])) cfg.repositories
+  );
+  sshUnused = attrNames (
+    filterAttrs (
+      _: d: !sshUrl d && (d.ssh.keyFile != null || d.ssh.hostKeys != [ ])
+    ) cfg.repositories
+  );
+  rcloneServeUrl = attrNames (
+    filterAttrs (
+      _: d: d.ssh.rcloneServe != null && (d.url == null || !hasPrefix "rclone:" d.url)
+    ) cfg.repositories
+  );
+  rcloneServeForm = attrNames (
+    filterAttrs (
+      _: d: d.ssh.rcloneServe != null && builtins.match "ssh://[^/ ]+" d.ssh.rcloneServe == null
+    ) cfg.repositories
+  );
   pathOrUrl = attrNames (filterAttrs (_: d: (d.path == null) == (d.url == null)) cfg.repositories);
   badCopies = attrNames (
     filterAttrs (
@@ -271,6 +304,22 @@ in
       {
         assertion = pathOrUrl == [ ];
         message = "services.stratus.backups.repositories: ${concatStringsSep ", " pathOrUrl}: set either path (a local folder) or url (elsewhere), not both.";
+      }
+      {
+        assertion = sshMissing == [ ];
+        message = "services.stratus.backups.repositories: ${concatStringsSep ", " sshMissing} sign in over SSH: set ssh.keyFile and ssh.hostKeys.";
+      }
+      {
+        assertion = sshUnused == [ ];
+        message = "services.stratus.backups.repositories: ${concatStringsSep ", " sshUnused}: ssh.keyFile and ssh.hostKeys are for an sftp: url or ssh.rcloneServe.";
+      }
+      {
+        assertion = rcloneServeUrl == [ ];
+        message = "services.stratus.backups.repositories: ${concatStringsSep ", " rcloneServeUrl}: with ssh.rcloneServe, url is rclone:.";
+      }
+      {
+        assertion = rcloneServeForm == [ ];
+        message = "services.stratus.backups.repositories: ${concatStringsSep ", " rcloneServeForm}: ssh.rcloneServe is ssh://user@host:port.";
       }
       {
         assertion = badCopies == [ ];

@@ -198,6 +198,49 @@ Pruning is then up to whoever runs the far end (or set `appendOnly = false`
 and the host prunes it monthly, leaving up to 10% unused rather than
 rewriting data, which costs traffic).
 
+**Over SSH.** An `sftp:` url, or `ssh.rcloneServe`, signs in with the
+key in `ssh.keyFile` (root's alone) and accepts only the server's host keys
+in `ssh.hostKeys`: another server answering in its place is refused.
+Nothing of root's own SSH setup is used. Take the host keys from
+`ssh-keyscan -p <port> <host>`, checked against what the provider
+publishes. Where the server runs `rclone serve restic --stdio
+--append-only` as the key's forced command (in its `authorized_keys`), as a
+Hetzner Storage Box can, `ssh.rcloneServe` reaches it, and the server
+enforces append-only: that key can add, and nothing else.
+
+```nix
+repositories.offsite = {
+  url = "rclone:";
+  ssh = {
+    rcloneServe = "ssh://u123456@u123456.your-storagebox.de:23";
+    keyFile = "/run/secrets/backup-offsite-ssh";
+    hostKeys = [ "ssh-ed25519 AAAA…" ];
+  };
+  copyFrom = "usb";
+};
+```
+
+The server's side, one line in its `authorized_keys`:
+
+```
+command="rclone serve restic --stdio --append-only restic",restrict ssh-ed25519 AAAA… host
+```
+
+**Where to keep it.** Anything restic reaches; how each kind connects:
+
+| Kind | `url` | Sign-in | Append-only enforced by | Mind |
+|---|---|---|---|---|
+| [A backup server of your own](#a-backup-server-of-your-own) | `rest:https://…/<client>/` | `environmentFile`: `RESTIC_REST_USERNAME`, `RESTIC_REST_PASSWORD` | the server (on by default) | a place to put it |
+| SSH storage, e.g. Hetzner Storage Box, rsync.net | `sftp://user@host:port//path` | `ssh.keyFile`, `ssh.hostKeys` | the provider's snapshots of the account, if any | the host can delete over SFTP |
+| SSH storage running `rclone serve restic`, e.g. Hetzner Storage Box | `rclone:` with `ssh.rcloneServe` | `ssh.keyFile`, `ssh.hostKeys` | the key's forced command (`--append-only`) | set up on the server's side |
+| S3-compatible, e.g. Backblaze B2, IDrive e2, Hetzner Object Storage | `s3:https://…/bucket/path` | `environmentFile`: `AWS_ACCESS_KEY_ID`, `AWS_SECRET_ACCESS_KEY` | a key without delete rights, or object lock | minimum storage time, download fees |
+| Backblaze B2's own API | `b2:bucket:path` | `environmentFile`: `B2_ACCOUNT_ID`, `B2_ACCOUNT_KEY` | a key without delete rights, or object lock | download fees past the free allowance |
+| Anything rclone reaches | `rclone:remote:path` | rclone's config, from `environmentFile` (`RCLONE_CONFIG_*`) | depends on the remote | |
+
+Prices change; compare a provider's minimum charges, minimum storage time
+and download fees (a restore, and a check reading data back, download)
+against the size you'll keep there.
+
 **The first upload** can be large: `limitUpload` caps it (KiB/s), and only
 `critical` items go off the host unless the repository takes more.
 
@@ -537,6 +580,9 @@ for `BackupSpaceLow` to join with the node exporter's free space.
 | `repositories.<name>.path` | `null` | The repository's folder, on a local disk. |
 | `repositories.<name>.url` | `null` | A repository elsewhere. |
 | `repositories.<name>.environmentFile` | `null` | Its credentials. |
+| `repositories.<name>.ssh.keyFile` | `null` | The SSH key for an `sftp:` url or `ssh.rcloneServe`. |
+| `repositories.<name>.ssh.hostKeys` | `[ ]` | The server's host keys, the only ones accepted. |
+| `repositories.<name>.ssh.rcloneServe` | `null` | `ssh://user@host:port` running `rclone serve restic` as the key's forced command. |
 | `repositories.<name>.offsite` | with a `url` | Off the host: other defaults. |
 | `repositories.<name>.tiers` | `"all"`; off the host `[ "critical" ]` | The tiers it takes. |
 | `repositories.<name>.copyFrom` | `null` | A copy of this local repository. |

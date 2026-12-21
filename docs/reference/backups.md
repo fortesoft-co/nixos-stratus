@@ -7,7 +7,7 @@ Every option under `services.stratus.backups`, grouped by the file that declares
 | File | Options | Units and commands |
 |---|---|---|
 | [generic](#generic) | 0 | 16 |
-| [generic/options](#genericoptions) | 80 | 0 |
+| [generic/options](#genericoptions) | 83 | 0 |
 | [stratus](#stratus) | 2 | 0 |
 
 ## generic
@@ -483,6 +483,46 @@ Also keep the last snapshot of this many years.
 
 - Type: null or (positive integer, meaning >0)
 - Default: ```null`; off the host `2```
+
+### `repositories.<name>.ssh.hostKeys`
+
+The server's public host keys (`ssh-keyscan -p <port>
+<host>`, checked against what the provider publishes):
+the only ones accepted, so another server answering in
+its place is refused. Needed with `ssh.keyFile`.
+
+- Type: list of string
+- Default: `[ ]`
+- Example:
+
+  ```nix
+  [
+    "ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAA…"
+  ]
+  ```
+
+### `repositories.<name>.ssh.keyFile`
+
+The private key that signs in over SSH, for an
+`sftp:` url or `ssh.rcloneServe`; root's alone. Nothing
+else of root's SSH setup is used.
+
+- Type: null or absolute path to a runtime secret file (a string, outside the Nix store)
+- Default: `null`
+- Example: `"/run/secrets/backup-offsite-ssh"`
+
+### `repositories.<name>.ssh.rcloneServe`
+
+An SSH server where the key's forced command is
+`rclone serve restic --stdio`, given as
+`ssh://user@host:port`. With `--append-only` in that
+forced command (in the server's `authorized_keys`), the
+server enforces append-only, as a Hetzner Storage Box
+does. `url` is then `rclone:`.
+
+- Type: null or string
+- Default: `null`
+- Example: `"ssh://backup@backups.example.com:23"`
 
 ### `repositories.<name>.tiers`
 

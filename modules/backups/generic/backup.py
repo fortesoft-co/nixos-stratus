@@ -126,13 +126,39 @@ def credentials(d):
     return env
 
 
+def ssh_options(d):
+    """restic's -o options for a repository reached over SSH: its own key and
+    host keys, nothing of root's SSH setup, never a question asked."""
+    s = d.get("ssh")
+    if not s:
+        return []
+    if not os.access(s["keyFile"], os.R_OK):
+        raise DestError(f"{d['name']}: its SSH key {s['keyFile']} can't be read")
+    args = " ".join([
+        "-F /dev/null",
+        f"-i {s['keyFile']}",
+        "-o IdentitiesOnly=yes",
+        "-o IdentityAgent=none",
+        f"-o UserKnownHostsFile={s['knownHosts']}",
+        "-o GlobalKnownHostsFile=/dev/null",
+        "-o StrictHostKeyChecking=yes",
+        "-o BatchMode=yes",
+        "-o ServerAliveInterval=60",
+    ])
+    if s.get("rcloneServe"):
+        # The server's forced command runs rclone serve restic; what we ask
+        # to run is ignored.
+        return ["-o", f"rclone.program=ssh {args} {s['rcloneServe']} forced-command"]
+    return ["-o", f"sftp.args={args}"]
+
+
 def restic(spec, d, *args, password=None, capture=False, check=True, input=None, wrap=()):
     env = dict(os.environ)
     env.update(credentials(d))
     env["RESTIC_REPOSITORY"] = d["repository"]
     env["RESTIC_PASSWORD_FILE"] = password or d["passwordFile"]
     env["RESTIC_CACHE_DIR"] = spec["cacheDir"]
-    cmd = [*wrap, spec["restic"], "--retry-lock", "2h"]
+    cmd = [*wrap, spec["restic"], "--retry-lock", "2h", *ssh_options(d)]
     if d.get("limitUpload"):
         cmd += ["--limit-upload", str(d["limitUpload"])]
     cmd += args
