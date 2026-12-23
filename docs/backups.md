@@ -372,7 +372,8 @@ restic -r /mnt/backup/restic/.zfs/snapshot/<snapshot> --no-lock snapshots
   incremental receive fails. Give each repository a dataset of its own; one
   dataset holding two is refused.
 - **The dataset must be mounted and hold the repository** (`path` at or under
-  where it's mounted), checked before every use; otherwise nothing is
+  where it's mounted, which for a `legacy` dataset is where `fileSystems`
+  or `mount` put it), checked before every use; otherwise nothing is
   touched.
 - It goes into NixOS's `services.sanoid`, next to any datasets of your own.
   Deleted data stays on disk until the last snapshot holding it goes, up to

@@ -32,6 +32,7 @@ import fcntl
 import fnmatch
 import json
 import os
+import re
 import shlex
 import shutil
 import subprocess
@@ -70,10 +71,28 @@ def mounted(d):
         if r.returncode != 0:
             raise DestError(f"{d['name']}: no ZFS dataset {ds}: {r.stderr.strip()}")
         is_mounted, where = r.stdout.split("\n")[:2]
-        if is_mounted != "yes":
+        # A legacy dataset is mounted wherever mount(8) put it.
+        at = mounts_of(ds) if where == "legacy" else [where]
+        if is_mounted != "yes" or not at:
             raise DestError(f"{d['name']}: the dataset {ds} isn't mounted, so {d['repository']} isn't touched" + BARE_MOUNT)
-        if not under(d["repository"], where):
-            raise DestError(f"{d['name']}: {d['repository']} isn't in the dataset {ds} (mounted at {where})")
+        if not any(under(d["repository"], a) for a in at):
+            raise DestError(f"{d['name']}: {d['repository']} isn't in the dataset {ds} (mounted at {', '.join(at)})")
+
+
+def mounts_of(dataset):
+    """Where a ZFS dataset is mounted, as the kernel has it."""
+    at = []
+    with open("/proc/self/mounts") as f:
+        for line in f:
+            source, target, fstype = line.split(" ")[:3]
+            if fstype == "zfs" and unescape(source) == dataset:
+                at.append(unescape(target))
+    return at
+
+
+def unescape(field):
+    """A field of /proc/self/mounts: spaces and the like are octal escapes."""
+    return re.sub(r"\\([0-7]{3})", lambda m: chr(int(m.group(1), 8)), field)
 
 
 def under(path, top):

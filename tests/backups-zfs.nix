@@ -109,6 +109,12 @@ pkgs.testers.runNixOSTest {
             path = "/mnt/restic";
             zfs.dataset = "tank/restic";
           };
+          # A dataset mounted by mount(8), as fileSystems does.
+          legacy = {
+            path = "/mnt/legacy/restic";
+            zfs.dataset = "tank/legacy";
+            tiers = [ "critical" ];
+          };
           # A dataset that doesn't hold the repository.
           wrong = {
             path = "/var/lib/wrong";
@@ -186,6 +192,20 @@ pkgs.testers.runNixOSTest {
         machine.fail("systemctl restart backups-init-wrong.service")
         machine.succeed("journalctl -u backups-init-wrong.service -o cat | grep -F \"/var/lib/wrong isn't in the dataset tank/elsewhere\"")
         machine.fail("test -e /var/lib/wrong/config")
+
+    with subtest("a legacy dataset is found where it's mounted"):
+        machine.succeed("zfs create -o mountpoint=legacy tank/legacy", "mkdir -p /mnt/legacy /mnt/aside")
+        machine.fail("systemctl restart backups-init-legacy.service")
+        machine.succeed("journalctl -u backups-init-legacy.service -o cat | grep -F \"the dataset tank/legacy isn't mounted\"")
+        machine.succeed("test -z \"$(ls -A /mnt/legacy)\"")
+        # Mounted somewhere else: still not where the repository is.
+        machine.succeed("mount -t zfs tank/legacy /mnt/aside")
+        machine.fail("systemctl restart backups-init-legacy.service")
+        machine.succeed("journalctl -u backups-init-legacy.service -o cat | grep -F \"/mnt/legacy/restic isn't in the dataset tank/legacy (mounted at /mnt/aside)\"")
+        machine.succeed("test -z \"$(ls -A /mnt/legacy)\"")
+        machine.succeed("umount /mnt/aside", "mount -t zfs tank/legacy /mnt/legacy")
+        machine.succeed("systemctl restart backups-init-legacy.service")
+        machine.succeed(f"restic -r /mnt/legacy/restic -p {keys}/legacy cat config")
 
     with subtest("an item backs up from a snapshot of its datasets"):
         machine.succeed("touch /run/change-during-backup")
