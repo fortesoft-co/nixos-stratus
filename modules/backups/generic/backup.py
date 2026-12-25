@@ -670,6 +670,14 @@ def mount_of(path):
     return path
 
 
+def disk_of(d):
+    """The mount point of a local repository's disk. The one it's expected
+    at while that isn't mounted (a deploy mounting it again): never the
+    disk underneath, whose free space isn't the repository's."""
+    mp = d["mountPoint"]
+    return mp if mp and not os.path.ismount(mp) else mount_of(d["repository"])
+
+
 def write_repo_prom(spec, d, state):
     labels = {"repository": d["name"]}
     write_prom(spec, f"backups-repo-{d['name']}.prom", [
@@ -678,7 +686,7 @@ def write_repo_prom(spec, d, state):
          [(labels, size_bytes(d["budget"]) if d.get("budget") else None)]),
         # Which disk it's on, for the disk's free space.
         ("stratus_backup_storage_info", "The mount point holding the repository.",
-         [({**labels, "mountpoint": mount_of(d["repository"])}, 1)] if d["local"] else []),
+         [({**labels, "mountpoint": disk_of(d)}, 1)] if d["local"] else []),
     ])
 
 

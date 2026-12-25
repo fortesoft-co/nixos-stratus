@@ -233,6 +233,12 @@ pkgs.testers.runNixOSTest {
         assert machine.succeed("ls -A /srv/pool").strip() == ""
         out = machine.succeed("journalctl -u backups-init-pool.service")
         assert "/srv/pool isn't mounted" in out, out
+        # Its metric names its own disk, not the one under the mount point.
+        machine.succeed("systemctl restart backups-metrics.service")
+        out = machine.succeed("cat /var/lib/metrics/backups-repo-pool.prom")
+        assert 'stratus_backup_storage_info{repository="pool",mountpoint="/srv/pool"} 1' in out, out
+        out = machine.succeed("cat /var/lib/metrics/backups-repo-local.prom")
+        assert 'stratus_backup_storage_info{repository="local",mountpoint="/"} 1' in out, out
 
     with subtest("a job runs every item, past one that fails"):
         run_job()
