@@ -252,7 +252,7 @@ pkgs.testers.runNixOSTest {
       };
       # The test changes groups in Authentik's UI and keeps them so: the
       # declared groups aren't put back.
-      systemd.timers.firn-users.enable = false;
+      systemd.timers.firn-users-recheck.enable = false;
 
       services.firn.authentik = {
         # Over plain HTTP on loopback, for the test's own browser.
