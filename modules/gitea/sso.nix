@@ -177,7 +177,7 @@ in
         {
           gitea-oidc.usedBy = [
             "gitea.service"
-            "authentik-provider-secret-setup.service"
+            "firn-authentik-provider-secret-setup.service"
           ];
         };
 
@@ -185,10 +185,10 @@ in
       # Gitea reads the discovery document once, at startup.
       after = mkIf firn.authentik.enable [
         "authentik.service"
-        "authentik-provider-secret-setup.service"
+        "firn-authentik-provider-secret-setup.service"
         "nginx.service"
       ];
-      wants = mkIf firn.authentik.enable [ "authentik-provider-secret-setup.service" ];
+      wants = mkIf firn.authentik.enable [ "firn-authentik-provider-secret-setup.service" ];
       serviceConfig.LoadCredential = optional (
         cfg.clientSecretFile != null
       ) "sso-client-secret:${cfg.clientSecretFile}";

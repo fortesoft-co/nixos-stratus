@@ -127,13 +127,13 @@ pkgs.testers.runNixOSTest {
       systemd.services.test-secrets = {
         wantedBy = [ "multi-user.target" ];
         before = [
-          "authentik-secrets.service"
+          "firn-authentik-secrets.service"
           "firn-users.service"
           "ntfy-sh.service"
           "stratus-backups-init-usb.service"
         ];
         requiredBy = [
-          "authentik-secrets.service"
+          "firn-authentik-secrets.service"
           "stratus-backups-init-usb.service"
         ];
         serviceConfig.Type = "oneshot";

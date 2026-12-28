@@ -82,6 +82,7 @@
         in
         {
           docs = import ./tests/docs.nix { inherit pkgs self; };
+          names = import ./tests/names.nix { inherit pkgs self; };
           foundation = import ./tests/foundation.nix { inherit pkgs self; };
           gitea = import ./tests/gitea.nix { inherit pkgs self; };
           ntfy = import ./tests/ntfy.nix { inherit pkgs self; };

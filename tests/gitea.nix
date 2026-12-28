@@ -181,8 +181,8 @@ assert
   ];
 assert
   lib.sort lib.lessThan plain.systemd.services.stratus-secrets.requiredBy == [
-    "authentik-provider-secret-setup.service"
-    "authentik-secrets.service"
+    "firn-authentik-provider-secret-setup.service"
+    "firn-authentik-secrets.service"
     "gitea.service"
   ];
 assert
@@ -234,10 +234,10 @@ pkgs.testers.runNixOSTest {
       systemd.services.test-secrets = {
         wantedBy = [ "multi-user.target" ];
         before = [
-          "authentik-secrets.service"
+          "firn-authentik-secrets.service"
           "firn-users.service"
         ];
-        requiredBy = [ "authentik-secrets.service" ];
+        requiredBy = [ "firn-authentik-secrets.service" ];
         serviceConfig.Type = "oneshot";
         serviceConfig.RemainAfterExit = true;
         script = ''
@@ -362,7 +362,7 @@ pkgs.testers.runNixOSTest {
 
       machine.wait_for_unit("authentik.service")
       machine.wait_for_open_port(9000, timeout=600)
-      machine.wait_for_unit("authentik-provider-secret-setup.service", timeout=600)
+      machine.wait_for_unit("firn-authentik-provider-secret-setup.service", timeout=600)
 
       with subtest("everything is kept in stratus's one folder"):
           machine.wait_for_unit("gitea.service", timeout=600)

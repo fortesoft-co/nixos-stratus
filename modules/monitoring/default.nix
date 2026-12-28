@@ -302,8 +302,8 @@ in
           "secret-key:${cfg.secretKeyFile}"
         ];
         # Sign-in goes to Authentik, which then knows the client.
-        after = mkIf firn.authentik.enable [ "authentik-provider-secret-setup.service" ];
-        wants = mkIf firn.authentik.enable [ "authentik-provider-secret-setup.service" ];
+        after = mkIf firn.authentik.enable [ "firn-authentik-provider-secret-setup.service" ];
+        wants = mkIf firn.authentik.enable [ "firn-authentik-provider-secret-setup.service" ];
       };
 
       services.firn.authentik.oidcClients.grafana = mkIf (firn.authentik.enable && cfg.sso.clientSecretFile != null) {
@@ -323,7 +323,7 @@ in
         (mkIf (cfg.sso.clientSecretFile == "${stratus.secrets.dir}/grafana-oidc") {
           grafana-oidc.usedBy = [
             "grafana.service"
-            "authentik-provider-secret-setup.service"
+            "firn-authentik-provider-secret-setup.service"
           ];
         })
         (mkIf (cfg.secretKeyFile == "${stratus.secrets.dir}/grafana-secret-key") {

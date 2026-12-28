@@ -88,7 +88,7 @@ assert refuses "secrets.generate must be chosen" { services.stratus.secrets.gene
 assert refuses "needs AUTHENTIK_SECRET_KEY" { services.stratus.secrets.generate = lib.mkForce false; };
 assert ak.secrets.AUTHENTIK_SECRET_KEY == "/var/lib/stratus/secrets/authentik-secret-key";
 assert
-  plain.systemd.services.stratus-secrets.requiredBy == [ "authentik-secrets.service" ];
+  plain.systemd.services.stratus-secrets.requiredBy == [ "firn-authentik-secrets.service" ];
 assert
   mine.services.firn.authentik.secrets.AUTHENTIK_SECRET_KEY == "/run/mine"
   && !(mine.systemd.services ? stratus-secrets);
@@ -139,8 +139,8 @@ pkgs.testers.runNixOSTest {
 
       systemd.services.test-secrets = {
         wantedBy = [ "multi-user.target" ];
-        before = [ "authentik-secrets.service" ];
-        requiredBy = [ "authentik-secrets.service" ];
+        before = [ "firn-authentik-secrets.service" ];
+        requiredBy = [ "firn-authentik-secrets.service" ];
         serviceConfig.Type = "oneshot";
         script = ''
           install -d -m 0700 /run/test-secrets
@@ -182,7 +182,7 @@ pkgs.testers.runNixOSTest {
 
     machine.wait_for_unit("authentik.service")
     machine.wait_for_open_port(9000, timeout=600)
-    machine.wait_for_unit("authentik-outpost-setup.service")
+    machine.wait_for_unit("firn-authentik-outpost-setup.service")
     machine.wait_until_succeeds(f"curl -sf {auth} '{api}/core/users/?username=stratus_monitor' | jq -e '.results | length == 1'", timeout=600)
 
     with subtest("the secrets nobody types are made, for root only"):
@@ -194,7 +194,7 @@ pkgs.testers.runNixOSTest {
             value = machine.succeed(f"cat {dir}/{name}")
             assert len(value) == 64 and "\n" not in value, repr(value)
         key = machine.succeed(f"cat {dir}/authentik-secret-key")
-        env = machine.succeed("cat /run/authentik-secrets/env")
+        env = machine.succeed("cat /run/firn-authentik-secrets/env")
         assert f"AUTHENTIK_SECRET_KEY={key}\n" in env, "Authentik doesn't run on the generated key"
 
     with subtest("the outpost's token is the generated one"):
@@ -246,6 +246,6 @@ pkgs.testers.runNixOSTest {
         machine.succeed("systemctl start multi-user.target")
         machine.wait_for_open_port(9000, timeout=300)
         assert machine.succeed(f"sha256sum {dir}/*") == before
-        assert f"AUTHENTIK_SECRET_KEY={key}\n" in machine.succeed("cat /run/authentik-secrets/env")
+        assert f"AUTHENTIK_SECRET_KEY={key}\n" in machine.succeed("cat /run/firn-authentik-secrets/env")
   '';
 }

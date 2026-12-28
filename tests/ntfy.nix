@@ -171,11 +171,11 @@ pkgs.testers.runNixOSTest {
       systemd.services.test-secrets = {
         wantedBy = [ "multi-user.target" ];
         before = [
-          "authentik-secrets.service"
+          "firn-authentik-secrets.service"
           "ntfy-sh.service"
         ];
         requiredBy = [
-          "authentik-secrets.service"
+          "firn-authentik-secrets.service"
           "ntfy-sh.service"
         ];
         serviceConfig = {

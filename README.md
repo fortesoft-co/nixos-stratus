@@ -97,6 +97,23 @@ input: two different revisions of it can't be loaded together.
 }
 ```
 
+## Names
+
+Everything stratus itself puts on a host starts with `stratus-`: its systemd
+units, its commands, and what it keeps under `/var/lib` and `/run`. So it's
+found together, and clashes with nothing else:
+
+```sh
+systemctl list-units 'stratus-*'
+systemctl list-timers 'stratus-*'
+```
+
+Software with a name of its own keeps it: `gitea.service`,
+`grafana.service`, `ntfy-sh.service`, the `restic` command. What stratus adds
+around one is stratus's: `stratus-backup-gitea.service`. The gateway under it
+does the same with `firn-`. The `names` check holds every unit and command to
+this.
+
 ## Secrets
 
 Every secret option takes a runtime path, and a Nix store path is refused. The
@@ -121,6 +138,7 @@ nix flake check
 | `backups-server` | Two machines: the server places a client in a folder and one in a ZFS dataset with refquota and refreservation, makes passwords root's alone and accounts the server's alone, and a client whose dataset is mounted elsewhere is refused without keeping the others out; a client backs up and sees no other repository, can't sign in with a wrong password, can't delete; the server prunes by the client's retention, as its own user, and checks; the node exporter sees a client's dataset with its quota as its size, free space dropping as it fills; a client's repository damaged by mistake comes back from a sanoid snapshot of its dataset, and no other dataset gets snapshots; at its quota a backup fails at once (507), and the server's prune gets the space back with the quota restored, a snapshot holding the pruned data not counting against it; metrics for the last snapshot, a silent client, used and quota, and the disk holding each; refusals and the unpruned warning |
 | `backups-sftp` | Two machines, the second an SSH server on port 23, like a Hetzner Storage Box: a host backs up over SFTP with its declared key, accepting only the declared host key, and a server with another key is refused; root's own SSH config, which sends the server's name elsewhere, isn't used; a copy through `rclone serve restic` as the key's forced command, append-only: the host adds, and can't forget, nor delete over SSH or SFTP with that key; an unreadable key is said; refusals |
 | `foundation` | firn on, with stratus's defaults, each overridable; Authentik at `auth.<domain>`, public once an app is; certificates need a DNS host's token, any of lego's; a public app needs a tunnel; the secrets nobody types made once, root-only, never replaced, and a path of yours wins; `stratus_monitor` shipped with fixed values; names starting with `stratus` refused |
+| `names` | Every unit and command the modules make starts with `stratus-`; what keeps another name is listed with why (no VM) |
 | `docs` | Every option is in its page; every link resolves; the [options reference](docs/reference) matches the modules, rewritten with `nix run .#update-reference` (no VM) |
 
 The VM tests need KVM.

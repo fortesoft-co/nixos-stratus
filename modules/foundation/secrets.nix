@@ -76,18 +76,18 @@ in
 
       services.stratus.secrets.generated = mkMerge [
         (use "authentik-secret-key" (ak.secrets.AUTHENTIK_SECRET_KEY or null) [
-          "authentik-secrets.service"
+          "firn-authentik-secrets.service"
         ])
         (mkIf ak.outposts.proxy.enable (
           use "authentik-proxy-token" ak.outposts.proxy.tokenKeyFile [
-            "authentik-secrets.service"
-            "authentik-outpost-setup.service"
+            "firn-authentik-secrets.service"
+            "firn-authentik-outpost-setup.service"
           ]
         ))
         (mkIf ak.ldap.enable (
           use "authentik-ldap-token" ak.ldap.tokenKeyFile [
-            "authentik-secrets.service"
-            "authentik-outpost-setup.service"
+            "firn-authentik-secrets.service"
+            "firn-authentik-outpost-setup.service"
           ]
         ))
       ];

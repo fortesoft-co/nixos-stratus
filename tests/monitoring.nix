@@ -299,11 +299,11 @@ pkgs.testers.runNixOSTest {
       systemd.services.test-secrets = {
         wantedBy = [ "multi-user.target" ];
         before = [
-          "authentik-secrets.service"
+          "firn-authentik-secrets.service"
           "firn-users.service"
           "ntfy-sh.service"
         ];
-        requiredBy = [ "authentik-secrets.service" ];
+        requiredBy = [ "firn-authentik-secrets.service" ];
         serviceConfig.Type = "oneshot";
         serviceConfig.RemainAfterExit = true;
         script = ''
@@ -553,7 +553,7 @@ pkgs.testers.runNixOSTest {
 
     machine.wait_for_unit("authentik.service")
     machine.wait_for_open_port(9000, timeout=600)
-    machine.wait_for_unit("authentik-provider-secret-setup.service", timeout=600)
+    machine.wait_for_unit("firn-authentik-provider-secret-setup.service", timeout=600)
     machine.wait_until_succeeds(
         "curl -sf -H 'Authorization: Bearer test-api-token-0123456789' 'http://127.0.0.1:9000/api/v3/core/users/?username=carol' | jq -e '.results | length == 1'",
         timeout=300,
