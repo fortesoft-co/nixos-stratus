@@ -56,9 +56,9 @@ assert !sanoid.recursive && sanoid.autosnap && sanoid.autoprune;
 assert sanoid.hourly == 24 && sanoid.daily == 14 && sanoid.monthly == 3;
 assert sanoid.frequently == 0 && sanoid.weekly == 0 && sanoid.yearly == 0;
 # After ZFS's mounts, with its tools.
-assert lib.elem "zfs-mount.service" plain.systemd.services.backup-docs.after;
-assert lib.elem "zfs-mount.service" plain.systemd.services.backups-init-usb.after;
-assert lib.elem plain.boot.zfs.package plain.systemd.services.backup-docs.path;
+assert lib.elem "zfs-mount.service" plain.systemd.services.stratus-backup-docs.after;
+assert lib.elem "zfs-mount.service" plain.systemd.services.stratus-backups-init-usb.after;
+assert lib.elem plain.boot.zfs.package plain.systemd.services.stratus-backup-docs.path;
 assert plain.assertions != [ ] && failed plain == [ ];
 # Nonsense refused.
 assert hasMessage (evalWith {
@@ -181,35 +181,35 @@ pkgs.testers.runNixOSTest {
 
     with subtest("a repository whose dataset isn't mounted is never touched"):
         machine.succeed("zfs unmount tank/restic")
-        machine.fail("systemctl restart backups-init-zrepo.service")
-        machine.succeed("journalctl -u backups-init-zrepo.service -o cat | grep -F \"the dataset tank/restic isn't mounted\"")
+        machine.fail("systemctl restart stratus-backups-init-zrepo.service")
+        machine.succeed("journalctl -u stratus-backups-init-zrepo.service -o cat | grep -F \"the dataset tank/restic isn't mounted\"")
         machine.succeed("test -z \"$(ls -A /mnt/restic)\"")
         machine.succeed("zfs mount tank/restic")
-        machine.succeed("systemctl restart backups-init-zrepo.service")
+        machine.succeed("systemctl restart stratus-backups-init-zrepo.service")
         machine.succeed(f"{repo} cat config")
 
     with subtest("a dataset that doesn't hold the repository is refused"):
-        machine.fail("systemctl restart backups-init-wrong.service")
-        machine.succeed("journalctl -u backups-init-wrong.service -o cat | grep -F \"/var/lib/wrong isn't in the dataset tank/elsewhere\"")
+        machine.fail("systemctl restart stratus-backups-init-wrong.service")
+        machine.succeed("journalctl -u stratus-backups-init-wrong.service -o cat | grep -F \"/var/lib/wrong isn't in the dataset tank/elsewhere\"")
         machine.fail("test -e /var/lib/wrong/config")
 
     with subtest("a legacy dataset is found where it's mounted"):
         machine.succeed("zfs create -o mountpoint=legacy tank/legacy", "mkdir -p /mnt/legacy /mnt/aside")
-        machine.fail("systemctl restart backups-init-legacy.service")
-        machine.succeed("journalctl -u backups-init-legacy.service -o cat | grep -F \"the dataset tank/legacy isn't mounted\"")
+        machine.fail("systemctl restart stratus-backups-init-legacy.service")
+        machine.succeed("journalctl -u stratus-backups-init-legacy.service -o cat | grep -F \"the dataset tank/legacy isn't mounted\"")
         machine.succeed("test -z \"$(ls -A /mnt/legacy)\"")
         # Mounted somewhere else: still not where the repository is.
         machine.succeed("mount -t zfs tank/legacy /mnt/aside")
-        machine.fail("systemctl restart backups-init-legacy.service")
-        machine.succeed("journalctl -u backups-init-legacy.service -o cat | grep -F \"/mnt/legacy/restic isn't in the dataset tank/legacy (mounted at /mnt/aside)\"")
+        machine.fail("systemctl restart stratus-backups-init-legacy.service")
+        machine.succeed("journalctl -u stratus-backups-init-legacy.service -o cat | grep -F \"/mnt/legacy/restic isn't in the dataset tank/legacy (mounted at /mnt/aside)\"")
         machine.succeed("test -z \"$(ls -A /mnt/legacy)\"")
         machine.succeed("umount /mnt/aside", "mount -t zfs tank/legacy /mnt/legacy")
-        machine.succeed("systemctl restart backups-init-legacy.service")
+        machine.succeed("systemctl restart stratus-backups-init-legacy.service")
         machine.succeed(f"restic -r /mnt/legacy/restic -p {keys}/legacy cat config")
 
     with subtest("an item backs up from a snapshot of its datasets"):
         machine.succeed("touch /run/change-during-backup")
-        machine.succeed("systemctl start backup-app.service")
+        machine.succeed("systemctl start stratus-backup-app.service")
         machine.succeed("rm /run/change-during-backup")
         # Changed while restic ran; backed up as it was.
         machine.succeed("grep -qx after /srv/app/marker")
@@ -217,26 +217,26 @@ pkgs.testers.runNixOSTest {
         # Its child dataset in the same snapshot, and the prepare step's output.
         assert machine.succeed(f"{repo} dump latest --tag item:app /srv/app/child/c").strip() == "child"
         machine.succeed(f"{repo} ls latest --tag item:app | grep -F /staging/app/app.dump")
-        machine.succeed("journalctl -u backup-app.service -o cat | grep -F 'from the ZFS snapshot tank/app@stratus-backup-app, tank/app/child@stratus-backup-app'")
+        machine.succeed("journalctl -u stratus-backup-app.service -o cat | grep -F 'from the ZFS snapshot tank/app@stratus-backup-app, tank/app/child@stratus-backup-app'")
         # Gone after, and the host never saw it mounted.
         machine.fail("zfs list -H -t snapshot -o name | grep stratus-backup")
         machine.fail("findmnt -n -o OPTIONS /srv/app | grep -w ro")
         machine.succeed("echo live >/srv/app/marker")
 
     with subtest("a path inside a dataset: only that path"):
-        machine.succeed("systemctl start backup-inside.service")
+        machine.succeed("systemctl start stratus-backup-inside.service")
         files = machine.succeed(f"{repo} ls latest --tag item:inside")
         assert "/srv/other/docs/d.txt" in files and "/srv/other/secret" not in files, files
 
     with subtest("what can't be snapshotted fails, loudly"):
-        machine.fail("systemctl start backup-notzfs.service")
-        machine.succeed("journalctl -u backup-notzfs.service -o cat | grep -F \"/srv/plain isn't on ZFS\"")
-        machine.fail("systemctl start backup-mixed.service")
-        machine.succeed("journalctl -u backup-mixed.service -o cat | grep -F \"/srv/mixed/tmp (tmpfs) is mounted under /srv/mixed and isn't ZFS\"")
+        machine.fail("systemctl start stratus-backup-notzfs.service")
+        machine.succeed("journalctl -u stratus-backup-notzfs.service -o cat | grep -F \"/srv/plain isn't on ZFS\"")
+        machine.fail("systemctl start stratus-backup-mixed.service")
+        machine.succeed("journalctl -u stratus-backup-mixed.service -o cat | grep -F \"/srv/mixed/tmp (tmpfs) is mounted under /srv/mixed and isn't ZFS\"")
         machine.fail("zfs list -H -t snapshot -o name | grep stratus-backup")
 
     with subtest("restore puts the snapshot's files back, after a safety backup from a snapshot"):
-        machine.succeed("backup-restore app --yes")
+        machine.succeed("stratus-restore app --yes")
         machine.succeed("grep -qx before /srv/app/marker")
         machine.succeed(f"{repo} snapshots --tag pre-restore --json | jq -e 'length == 1'")
         assert machine.succeed(f"{repo} dump latest --tag pre-restore /srv/app/marker").strip() == "live"

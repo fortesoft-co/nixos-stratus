@@ -124,7 +124,7 @@ in
       type = duration;
       default = "30d";
       description = ''
-        How long the safety backups `backup-restore` takes before replacing
+        How long the safety backups `stratus-restore` takes before replacing
         data (snapshots tagged `pre-restore`) are kept. The scheduled
         retention never applies to them.
       '';
@@ -431,7 +431,7 @@ in
                 description = ''
                   Whether the item is backed up. `false` keeps it declared
                   but leaves it out: no unit, not in any job, not restorable
-                  by `backup-restore`.
+                  by `stratus-restore`.
                 '';
               };
 
@@ -512,7 +512,7 @@ in
                 default = "";
                 example = "pg_restore --clean -d mydb \"$BACKUP_STAGING/mydb.dump\"";
                 description = ''
-                  Shell run by `backup-restore` after the item's files are
+                  Shell run by `stratus-restore` after the item's files are
                   back, as root, with its units stopped: the reverse of
                   `prepare`. `$BACKUP_STAGING` is the restored output of
                   `prepare` (the dump to load).
@@ -524,7 +524,7 @@ in
                 default = [ ];
                 example = [ "myapp.service" ];
                 description = ''
-                  Units using the item's data: stopped while `backup-restore`
+                  Units using the item's data: stopped while `stratus-restore`
                   puts it back, started again after.
                 '';
               };
@@ -591,7 +591,7 @@ in
       default = { };
       description = ''
         What's backed up, by name. Each item is its own unit,
-        `backup-<name>.service`, with its own journal; a job runs its
+        `stratus-backup-<name>.service`, with its own journal; a job runs its
         items one after another, and one failing never stops the next.
       '';
     };

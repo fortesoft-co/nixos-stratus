@@ -14,7 +14,7 @@ Every option under `services.stratus.backups`, grouped by the file that declares
 
 [`modules/backups/generic/default.nix`](../../modules/backups/generic/default.nix)
 
-Makes `backup-alertmanager.service`, `backup-authentik.service`, `backup-documents.service`, `backup-grafana.service`, `backup-ntfy.service`, `backup-stratus.service`, `backups-check-usb.service`, `backups-check-usb.timer`, `backups-init-usb.service`, `backups-job-nightly.service`, `backups-job-nightly.timer`, `backups-metrics.service`, `backups-prune-usb.service`, `backups-prune-usb.timer`, `backup-restore` (command), `restic` (command).
+Makes `stratus-backup-alertmanager.service`, `stratus-backup-authentik.service`, `stratus-backup-documents.service`, `stratus-backup-grafana.service`, `stratus-backup-ntfy.service`, `stratus-backup-stratus.service`, `stratus-backups-check-usb.service`, `stratus-backups-check-usb.timer`, `stratus-backups-init-usb.service`, `stratus-backups-job-nightly.service`, `stratus-backups-job-nightly.timer`, `stratus-backups-metrics.service`, `stratus-backups-prune-usb.service`, `stratus-backups-prune-usb.timer`, `restic` (command), `stratus-restore` (command).
 
 ## generic/options
 
@@ -33,7 +33,7 @@ checked.
 ### `items`
 
 What's backed up, by name. Each item is its own unit,
-`backup-<name>.service`, with its own journal; a job runs its
+`stratus-backup-<name>.service`, with its own journal; a job runs its
 items one after another, and one failing never stops the next.
 
 - Type: attribute set of (submodule)
@@ -43,7 +43,7 @@ items one after another, and one failing never stops the next.
 
 Whether the item is backed up. `false` keeps it declared
 but leaves it out: no unit, not in any job, not restorable
-by `backup-restore`.
+by `stratus-restore`.
 
 - Type: boolean
 - Default: `true`
@@ -157,7 +157,7 @@ the repository they copy.
 
 ### `items.<name>.restore`
 
-Shell run by `backup-restore` after the item's files are
+Shell run by `stratus-restore` after the item's files are
 back, as root, with its units stopped: the reverse of
 `prepare`. `$BACKUP_STAGING` is the restored output of
 `prepare` (the dump to load).
@@ -187,7 +187,7 @@ only some tiers.
 
 ### `items.<name>.units`
 
-Units using the item's data: stopped while `backup-restore`
+Units using the item's data: stopped while `stratus-restore`
 puts it back, started again after.
 
 - Type: list of string
@@ -590,7 +590,7 @@ Monthly snapshots of the dataset kept.
 
 ### `safetyBackupRetention`
 
-How long the safety backups `backup-restore` takes before replacing
+How long the safety backups `stratus-restore` takes before replacing
 data (snapshots tagged `pre-restore`) are kept. The scheduled
 retention never applies to them.
 

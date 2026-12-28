@@ -73,7 +73,7 @@ let
           repository = clientDir name;
           local = true;
           mountPoint = null;
-          passwordFile = "/run/credentials/backups-server-${kind}-${name}.service/password";
+          passwordFile = "/run/credentials/stratus-backups-server-${kind}-${name}.service/password";
           generated = false;
           recoveryKeyFile = null;
           environmentFile = null;
@@ -89,10 +89,10 @@ let
 
   maintenance =
     kind: name: c: extra:
-    nameValuePair "backups-server-${kind}-${name}" (
+    nameValuePair "stratus-backups-server-${kind}-${name}" (
       recursiveUpdate {
-        wants = [ "backups-server-setup.service" ];
-        after = [ "backups-server-setup.service" ];
+        wants = [ "stratus-backups-server-setup.service" ];
+        after = [ "stratus-backups-server-setup.service" ];
         unitConfig.RequiresMountsFor = [ (clientDir name) ];
         path = [ cfg.package ] ++ zfs;
         restartIfChanged = false;
@@ -189,7 +189,7 @@ in
 
     systemd.services = mkMerge [
       {
-        backups-server-setup = {
+        stratus-backups-server-setup = {
           description = "Set up the backup server's clients";
           # Wanted, not required: a client whose dataset is missing fails
           # this unit, and the others still sign in.
@@ -223,10 +223,10 @@ in
       }
 
       (optionalAttrs (cfg.metricsDir != null) {
-        backups-server-metrics = {
+        stratus-backups-server-metrics = {
           description = "Write the backup server's metrics";
           wantedBy = [ "multi-user.target" ];
-          after = [ "backups-server-setup.service" ];
+          after = [ "stratus-backups-server-setup.service" ];
           path = zfs;
           restartTriggers = [ spec ];
           serviceConfig = {
@@ -262,13 +262,13 @@ in
 
     systemd.timers = mkMerge [
       (optionalAttrs (cfg.metricsDir != null) {
-        backups-server-metrics = {
+        stratus-backups-server-metrics = {
           wantedBy = [ "timers.target" ];
           timerConfig.OnCalendar = "*:0/15";
         };
       })
-      (mapAttrs' (name: c: nameValuePair "backups-server-prune-${name}" (timer c.prune.schedule)) pruned)
-      (mapAttrs' (name: c: nameValuePair "backups-server-check-${name}" (timer c.check.schedule)) pruned)
+      (mapAttrs' (name: c: nameValuePair "stratus-backups-server-prune-${name}" (timer c.prune.schedule)) pruned)
+      (mapAttrs' (name: c: nameValuePair "stratus-backups-server-check-${name}" (timer c.check.schedule)) pruned)
     ];
   };
 }

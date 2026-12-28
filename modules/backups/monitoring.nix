@@ -80,12 +80,12 @@ in
             ++ optionals cfg.enable [
               (rule "BackupStale" "warning" "${age} > on(item) group_left() stratus_backup_stale_after_seconds"
                 "{{ $labels.item }} isn't being backed up to {{ $labels.repository }}"
-                "{{ $labels.item }} hasn't backed up to {{ $labels.repository }} for {{ $value | humanizeDuration }}. `journalctl -u backup-{{ $labels.item }}` says why."
+                "{{ $labels.item }} hasn't backed up to {{ $labels.repository }} for {{ $value | humanizeDuration }}. `journalctl -u stratus-backup-{{ $labels.item }}` says why."
               )
               (rule "BackupCopyBehind" "warning"
                 "${copyAge} > on(repository) group_left() stratus_backup_copy_stale_after_seconds"
                 "The copy to {{ $labels.repository }} is behind"
-                "Nothing has been copied from {{ $labels.from }} to {{ $labels.repository }} for {{ $value | humanizeDuration }}. `journalctl -u backups-copy-{{ $labels.repository }}` says why."
+                "Nothing has been copied from {{ $labels.from }} to {{ $labels.repository }} for {{ $value | humanizeDuration }}. `journalctl -u stratus-backups-copy-{{ $labels.repository }}` says why."
               )
               (rule "BackupOverBudget" "warning"
                 "stratus_backup_repository_size_bytes > on(repository) stratus_backup_repository_budget_bytes"

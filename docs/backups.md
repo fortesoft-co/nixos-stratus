@@ -4,7 +4,7 @@
 [options reference](reference/backups.md)
 
 Backups with [restic](https://restic.net): what to back up (items), the
-repositories they're kept in, when (jobs), and `backup-restore` to put them
+repositories they're kept in, when (jobs), and `stratus-restore` to put them
 back. Each item is its own unit with its own journal; a job runs its items one
 after another, and one failing never stops the next.
 
@@ -23,7 +23,7 @@ services.stratus.backups = {
 };
 ```
 
-Every night at 02:00, `backup-documents.service` backs `/srv/documents` up to
+Every night at 02:00, `stratus-backup-documents.service` backs `/srv/documents` up to
 the repository on the USB disk, which was created the first time it was
 needed.
 
@@ -87,7 +87,7 @@ An item is what's backed up together, in one snapshot:
   these, by name or by path inside the folder), `maxFileSize`, and
   `excludeIfPresent` (folders holding a file of that name: their contents
   are left out, the marker file itself is kept).
-- **`restore`**: shell run by `backup-restore` once the files are back, the
+- **`restore`**: shell run by `stratus-restore` once the files are back, the
   reverse of `prepare`: `$BACKUP_STAGING` is the restored prepare output (the
   dump to load).
 - **`units`**: units using the item's data, stopped while it's restored.
@@ -173,7 +173,7 @@ host. `offsite` (on by default for a `url`) changes a repository's defaults:
 
 **Back up once, then copy.** With `copyFrom`, a repository is a copy of a
 local one: items back up (and run their prepare steps) once, locally, and
-`backups-copy-<name>` copies the snapshots of the copy's tiers on its own
+`stratus-backups-copy-<name>` copies the snapshots of the copy's tiers on its own
 schedule (`copy.schedule`, 04:00). Only what's new is sent; the copy is
 created with the local repository's chunking, so data deduplicates there as
 it does here. A safety backup from a restore stays where it was taken.
@@ -255,7 +255,7 @@ restic -r … dump latest /music.inventory.jsonl --tag inventory:music
 ```
 
 Restoring from a copy is restoring from any repository:
-`backup-restore documents --from offsite`.
+`stratus-restore documents --from offsite`.
 
 ## A backup server of your own
 
@@ -324,7 +324,7 @@ repositories.home = {
   restic -r /var/lib/stratus-backup-server/repositories/laptop/.zfs/snapshot/<snapshot> --no-lock snapshots
   ```
 - **One client's trouble stays its own.** A client whose dataset can't be set
-  up fails `backups-server-setup.service`, and the others still sign in.
+  up fails `stratus-backups-server-setup.service`, and the others still sign in.
 
 ## ZFS
 
@@ -401,10 +401,10 @@ boot, added with the recovery secret, and backups and restores carry on.
 
 ## Restoring
 
-`backup-restore`, as root, puts an item back:
+`stratus-restore`, as root, puts an item back:
 
 ```
-backup-restore documents
+stratus-restore documents
 ```
 
 1. The latest scheduled backup of the item is restored into a working folder,
@@ -428,7 +428,7 @@ held up.
 Undoing a restore is restoring the safety backup:
 
 ```
-backup-restore documents --snapshot 4f2a9c1e --no-safety-backup
+stratus-restore documents --snapshot 4f2a9c1e --no-safety-backup
 ```
 
 Safety backups are kept for `safetyBackupRetention` (30 days), whatever the
@@ -436,13 +436,13 @@ repository's retention.
 
 - **Files into a folder**, with nothing live touched: `--target /tmp/out`
   for all of the item, `--path` (repeatable) for some of it:
-  `backup-restore documents --path /srv/documents/report.odt --target /tmp/out`.
+  `stratus-restore documents --path /srv/documents/report.odt --target /tmp/out`.
   To browse a repository, `restic mount` works too.
 - **A filtered item** (`include`, `exclude`, `maxFileSize`,
   `excludeIfPresent`) holds only some of its files, so it's laid over what's
   there: files the filters left out are neither restored nor deleted. An
   unfiltered item's folders end up exactly as backed up.
-- **Several items**: `backup-restore grafana alertmanager` restores the
+- **Several items**: `stratus-restore grafana alertmanager` restores the
   latest backup of each, in that order, and names any it couldn't.
 - **Every item**, after losing a host: see below.
 
@@ -452,7 +452,7 @@ repository's retention.
    `recoveryKeyFile` says and the repository's disk mounted.
 2. Let it boot: the apps start empty, with new secrets, and each repository
    gets a new password, added with the recovery secret.
-3. `backup-restore --all --yes --no-safety-backup` restores each item's
+3. `stratus-restore --all --yes --no-safety-backup` restores each item's
    latest backup, job by job, and names any it couldn't. The secrets come
    back too, and everything using them restarts on them.
 
@@ -479,22 +479,22 @@ a deploy, and a missed night shows as a stale backup in the metrics.
 
 | Unit | What it does |
 |---|---|
-| `backup-<item>.service` | Backs the item up to its repositories. |
-| `backups-job-<job>.timer`, `.service` | Starts the job's items. |
-| `backups-init-<repository>.service` | Creates and opens the repository, adds the recovery key. Runs at boot. |
-| `backups-copy-<repository>.timer`, `.service` | Copies snapshots into a copy. |
-| `backups-prune-<repository>.timer`, `.service` | Forgets by retention, prunes. None when `appendOnly`. |
-| `backups-check-<repository>.timer`, `.service` | Checks the repository. |
-| `backups-metrics.service` | Writes the metrics again, at boot and on changes (with `metricsDir`). |
+| `stratus-backup-<item>.service` | Backs the item up to its repositories. |
+| `stratus-backups-job-<job>.timer`, `.service` | Starts the job's items. |
+| `stratus-backups-init-<repository>.service` | Creates and opens the repository, adds the recovery key. Runs at boot. |
+| `stratus-backups-copy-<repository>.timer`, `.service` | Copies snapshots into a copy. |
+| `stratus-backups-prune-<repository>.timer`, `.service` | Forgets by retention, prunes. None when `appendOnly`. |
+| `stratus-backups-check-<repository>.timer`, `.service` | Checks the repository. |
+| `stratus-backups-metrics.service` | Writes the metrics again, at boot and on changes (with `metricsDir`). |
 | `restic-rest-server.service`, `.socket` | The backup server. |
-| `backups-server-setup.service` | Makes clients' passwords, places their repositories, writes the accounts. Boot and changes. |
-| `backups-server-prune-<client>.timer`, `.service` | Forgets the client's old snapshots, prunes. |
-| `backups-server-check-<client>.timer`, `.service` | Checks the client's repository. |
-| `backups-server-metrics.timer`, `.service` | Each client's last snapshot and storage, every 15 minutes. |
+| `stratus-backups-server-setup.service` | Makes clients' passwords, places their repositories, writes the accounts. Boot and changes. |
+| `stratus-backups-server-prune-<client>.timer`, `.service` | Forgets the client's old snapshots, prunes. |
+| `stratus-backups-server-check-<client>.timer`, `.service` | Checks the client's repository. |
+| `stratus-backups-server-metrics.timer`, `.service` | Each client's last snapshot and storage, every 15 minutes. |
 
-`journalctl -u backup-documents` is one item's history: each repository's
+`journalctl -u stratus-backup-documents` is one item's history: each repository's
 snapshot, new and changed files, data added, and time taken.
-`systemctl list-units 'backup-*'` shows what's running.
+`systemctl list-units 'stratus-backup-*'` shows what's running.
 
 ## Watched
 
@@ -553,7 +553,7 @@ Each carries `item`, `tier` and `repository` labels. Copies write
 prune: a local one's files, a remote one's data as restic counts it) and,
 with a `budget`, `stratus_backup_repository_budget_bytes`.
 
-`backups-metrics.service` writes them all again at boot and whenever items or
+`stratus-backups-metrics.service` writes them all again at boot and whenever items or
 repositories change, so an item that never ran still shows, and the files of
 items no longer declared go.
 

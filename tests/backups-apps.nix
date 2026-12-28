@@ -1,9 +1,9 @@
 # What stratus backs up of itself and its apps (services.stratus.backups
 # with the foundation, Gitea, ntfy and monitoring), proved with real data:
-# each item backed up, its data lost, restored with backup-restore, the
+# each item backed up, its data lost, restored with stratus-restore, the
 # app working on it again, and the restore undone from its safety backup.
 # Then disaster recovery: everything on the host gone but its config, the
-# recovery secret and the backup disk; one backup-restore --all brings it
+# recovery secret and the backup disk; one stratus-restore --all brings it
 # all back.
 {
   pkgs,
@@ -130,11 +130,11 @@ pkgs.testers.runNixOSTest {
           "authentik-secrets.service"
           "firn-users.service"
           "ntfy-sh.service"
-          "backups-init-usb.service"
+          "stratus-backups-init-usb.service"
         ];
         requiredBy = [
           "authentik-secrets.service"
-          "backups-init-usb.service"
+          "stratus-backups-init-usb.service"
         ];
         serviceConfig.Type = "oneshot";
         serviceConfig.RemainAfterExit = true;
@@ -204,15 +204,15 @@ pkgs.testers.runNixOSTest {
     grafana_db = f"sudo -u grafana sqlite3 -cmd '.timeout 5000' {state}/grafana/data/grafana.db"
 
     def back_up(item):
-        machine.succeed(f"systemctl start backup-{item}.service")
+        machine.succeed(f"systemctl start stratus-backup-{item}.service")
 
     def restore(item, *args):
-        out = machine.succeed(f"backup-restore {item} --yes {' '.join(args)} 2>&1")
+        out = machine.succeed(f"stratus-restore {item} --yes {' '.join(args)} 2>&1")
         print(out)
         return out
 
     def undo_of(out):
-        m = re.search(r"undo with: (backup-restore \S+ --snapshot \S+ --no-safety-backup)", out)
+        m = re.search(r"undo with: (stratus-restore \S+ --snapshot \S+ --no-safety-backup)", out)
         assert m, out
         return m.group(1) + " --yes"
 
@@ -262,7 +262,7 @@ pkgs.testers.runNixOSTest {
     machine.wait_for_unit("multi-user.target")
     wait_authentik()
     wait_gitea()
-    machine.wait_for_unit("backups-init-usb.service")
+    machine.wait_for_unit("stratus-backups-init-usb.service")
 
     with subtest("Authentik: a deleted user comes back with the database, and the undo takes it away again"):
         machine.succeed(f"curl -sf {token} -XPOST -H 'Content-Type: application/json' -d '{{\"username\": \"dora\", \"name\": \"Dora\"}}' {ak}/core/users/")
@@ -358,14 +358,14 @@ pkgs.testers.runNixOSTest {
         machine.succeed(f"{grafana_db} \"update kv_store set value = 'disaster' where namespace = 'stratus-test'\"")
         add_silence("disaster")
         secrets = machine.succeed(f"cd {state}/secrets && sha256sum *")
-        machine.succeed("systemctl start backups-job-nightly.service")
+        machine.succeed("systemctl start stratus-backups-job-nightly.service")
         machine.wait_until_succeeds("! systemctl list-jobs --no-legend | grep -q backup-", timeout=600)
         for item in ["alertmanager", "authentik", "gitea", "grafana", "ntfy", "prometheus", "stratus"]:
-            out = machine.succeed(f"journalctl -u backup-{item}.service -o cat")
+            out = machine.succeed(f"journalctl -u stratus-backup-{item}.service -o cat")
             assert out.count(f"Finished Back up {item}.") >= 2, (item, out)
 
     with subtest("disaster recovery: the host loses everything but the backup disk"):
-        for unit in ["backups-job-nightly.timer", "authentik.service", "authentik-worker.service", "gitea.service",
+        for unit in ["stratus-backups-job-nightly.timer", "authentik.service", "authentik-worker.service", "gitea.service",
                      "ntfy-sh.service", "grafana.service", "prometheus.service", "alertmanager.service",
                      "postgresql.target", "postgresql.service"]:
             machine.execute(f"systemctl stop {unit}")
@@ -381,13 +381,13 @@ pkgs.testers.runNixOSTest {
         assert machine.succeed(f"cd {state}/secrets && sha256sum *") != secrets
 
     with subtest("disaster recovery: the recovery secret opens the backups again"):
-        machine.wait_for_unit("backups-init-usb.service")
-        out = machine.succeed("journalctl -u backups-init-usb.service -o cat")
+        machine.wait_for_unit("stratus-backups-init-usb.service")
+        out = machine.succeed("journalctl -u stratus-backups-init-usb.service -o cat")
         assert "added with the recovery secret" in out, out
         machine.succeed("test -s /var/lib/stratus-backups/keys/usb")
 
-    with subtest("disaster recovery: backup-restore --all brings every app back"):
-        out = machine.succeed("backup-restore --all --yes 2>&1")
+    with subtest("disaster recovery: stratus-restore --all brings every app back"):
+        out = machine.succeed("stratus-restore --all --yes 2>&1")
         print(out)
         assert machine.succeed(f"cd {state}/secrets && sha256sum *") == secrets
         wait_authentik()

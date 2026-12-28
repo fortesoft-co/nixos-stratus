@@ -50,7 +50,7 @@ let
   hasMessage = c: s: lib.any (lib.hasInfix s) (failed c);
 
   plain = evalWith { };
-  prune = plain.systemd.services.backups-server-prune-laptop;
+  prune = plain.systemd.services.stratus-backups-server-prune-laptop;
 in
 assert failed plain == [ ];
 # Private, append-only repositories, behind the accounts setup writes.
@@ -75,9 +75,9 @@ assert
   && c."tank/backups/laptop".daily == 14
   && c."tank/backups/laptop".monthly == 3
   && c."tank/backups/laptop".hourly == 0;
-assert plain.systemd.timers ? backups-server-check-laptop;
+assert plain.systemd.timers ? stratus-backups-server-check-laptop;
 # Nothing prunes a client without its repository's password: said.
-assert !(plain.systemd.services ? backups-server-prune-phone);
+assert !(plain.systemd.services ? stratus-backups-server-prune-phone);
 assert lib.any (lib.hasInfix "phone\nhave no repositoryPasswordFile") plain.warnings;
 # Nonsense refused.
 assert hasMessage (evalWith {
@@ -221,8 +221,8 @@ pkgs.testers.runNixOSTest {
             "zfs create -o mountpoint=none tank/backups",
             "zfs create -o mountpoint=/elsewhere tank/elsewhere",
         )
-        server.fail("systemctl restart backups-server-setup.service")
-        server.succeed(f"journalctl -u backups-server-setup.service -o cat | grep -F 'dave: the dataset tank/elsewhere is mounted at /elsewhere, not {repos}/dave'")
+        server.fail("systemctl restart stratus-backups-server-setup.service")
+        server.succeed(f"journalctl -u stratus-backups-server-setup.service -o cat | grep -F 'dave: the dataset tank/elsewhere is mounted at /elsewhere, not {repos}/dave'")
         # Placed: bob in a dataset of its own, limited; alice in a folder.
         assert server.succeed("zfs get -H -o value mountpoint,refquota,refreservation tank/backups/bob").split() == [f"{repos}/bob", "40M", "10M"]
         server.succeed(f"test \"$(stat -c '%U %a' {repos}/alice)\" = 'restic 700'")
@@ -237,8 +237,8 @@ pkgs.testers.runNixOSTest {
     with subtest("a client backs up to its own repository"):
         bob_pw = server.succeed("cat /var/lib/stratus-backup-server/keys/bob").strip()
         client.succeed(f"printf 'RESTIC_REST_USERNAME=bob\\nRESTIC_REST_PASSWORD=%s\\n' '{bob_pw}' >/run/bob.env && chmod 400 /run/bob.env")
-        client.succeed("systemctl restart backups-init-alice.service backups-init-bob.service")
-        client.succeed("systemctl start backup-docs.service")
+        client.succeed("systemctl restart stratus-backups-init-alice.service stratus-backups-init-bob.service")
+        client.succeed("systemctl start stratus-backup-docs.service")
         client.succeed(f"{alice} -r rest:http://server:8100/alice/ snapshots --json | jq -e 'length == 1'")
         server.succeed(f"test -e {repos}/alice/config")
 
@@ -254,15 +254,15 @@ pkgs.testers.runNixOSTest {
 
     with subtest("the server prunes by the client's retention, as its own user"):
         for v in ["v2", "v3"]:
-            client.succeed(f"echo {v} >/srv/docs/a && systemctl start backup-docs.service")
+            client.succeed(f"echo {v} >/srv/docs/a && systemctl start stratus-backup-docs.service")
         client.succeed(f"{alice} -r rest:http://server:8100/alice/ snapshots --json | jq -e 'length == 3'")
-        server.succeed("systemctl start backups-server-prune-alice.service")
+        server.succeed("systemctl start stratus-backups-server-prune-alice.service")
         client.succeed(f"{alice} -r rest:http://server:8100/alice/ snapshots --json | jq -e 'length == 1'")
         assert client.succeed(f"{alice} -r rest:http://server:8100/alice/ dump latest /srv/docs/a").strip() == "v3"
         # Everything still the server's: it reads and adds as before.
         server.succeed(f"test -z \"$(find {repos}/alice ! -user restic)\"")
-        client.succeed("echo v4 >/srv/docs/a && systemctl start backup-docs.service")
-        server.succeed("systemctl start backups-server-check-alice.service")
+        client.succeed("echo v4 >/srv/docs/a && systemctl start stratus-backup-docs.service")
+        server.succeed("systemctl start stratus-backups-server-check-alice.service")
 
     with subtest("the node exporter sees a client's quota as its disk: the host's disk alerts cover it"):
         def fs(metric):
@@ -278,7 +278,7 @@ pkgs.testers.runNixOSTest {
         server.succeed(f"rm {repos}/bob/fill")
 
     with subtest("a damaged client repository comes back from a snapshot of its dataset"):
-        client.succeed("echo one >/srv/big/s && systemctl start backup-big.service")
+        client.succeed("echo one >/srv/big/s && systemctl start stratus-backup-big.service")
         server.succeed("systemctl start sanoid.service")
         server.wait_until_succeeds("zfs list -H -t snapshot -o name tank/backups/bob | grep -F tank/backups/bob@autosnap_")
         server.wait_until_fails("systemctl is-active sanoid.service")
@@ -296,21 +296,21 @@ pkgs.testers.runNixOSTest {
 
     with subtest("at its quota, a backup fails loudly; the server's prune gets the space back"):
         client.succeed("head -c 60M /dev/urandom >/srv/big/blob")
-        client.fail("systemctl start backup-big.service")
-        client.succeed("journalctl -u backup-big.service -o cat | grep -F 'big: failed for bob'")
-        client.succeed("journalctl -u backup-big.service -o cat | grep -F '507 Insufficient Storage'")
+        client.fail("systemctl start stratus-backup-big.service")
+        client.succeed("journalctl -u stratus-backup-big.service -o cat | grep -F 'big: failed for bob'")
+        client.succeed("journalctl -u stratus-backup-big.service -o cat | grep -F '507 Insufficient Storage'")
         # A snapshot holding what the failed backup left: it stays on the
         # pool, and doesn't count against the client.
         server.succeed("zfs snapshot tank/backups/bob@held")
-        server.succeed("systemctl start backups-server-prune-bob.service")
+        server.succeed("systemctl start stratus-backups-server-prune-bob.service")
         assert server.succeed("zfs get -H -o value refquota tank/backups/bob").strip() == "40M"
         server.succeed("sync")
         ref, used = map(int, server.succeed("zfs get -H -p -o value referenced,used tank/backups/bob").split())
         assert ref < 10 * 2**20 and used > 30 * 2**20, (ref, used)
-        client.succeed("rm /srv/big/blob && echo small >/srv/big/s && systemctl start backup-big.service")
+        client.succeed("rm /srv/big/blob && echo small >/srv/big/s && systemctl start stratus-backup-big.service")
 
     with subtest("its metrics: each client's last snapshot, and its quota"):
-        server.succeed("systemctl start backups-server-metrics.service")
+        server.succeed("systemctl start stratus-backups-server-metrics.service")
         m = server.succeed("cat /var/lib/metrics/stratus-backup-server-*.prom")
         assert 'stratus_backup_server_last_snapshot_timestamp_seconds{client="alice"}' in m, m
         assert 'stratus_backup_server_last_snapshot_timestamp_seconds{client="carol"}' not in m, m

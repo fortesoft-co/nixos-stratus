@@ -70,10 +70,10 @@ assert away.prune.maxUnused == "10%";
 assert !usb.offsite && !usb.appendOnly && usb.tiers == "all" && usb.retention.within == "30d";
 # A copy gets items through its source: they back up once, locally.
 assert withCopy.services.stratus.backups.items.docs.repositories == [ "usb" ];
-assert withCopy.systemd.timers ? "backups-copy-away";
+assert withCopy.systemd.timers ? "stratus-backups-copy-away";
 # Append-only: the host never forgets or prunes there.
-assert !(withCopy.systemd.services ? "backups-prune-away");
-assert withCopy.systemd.services ? "backups-prune-usb";
+assert !(withCopy.systemd.services ? "stratus-backups-prune-away");
+assert withCopy.systemd.services ? "stratus-backups-prune-usb";
 # A repository taking some tiers directly gets only those items.
 assert
   direct.services.stratus.backups.items.docs.repositories == [
@@ -81,7 +81,7 @@ assert
     "usb"
   ];
 assert direct.services.stratus.backups.items.music.repositories == [ "usb" ];
-assert lib.elem pkgs.openssh direct.systemd.services.backup-docs.path;
+assert lib.elem pkgs.openssh direct.systemd.services.stratus-backup-docs.path;
 # Nonsense refused.
 assert hasMessage (evalWith {
   services.stratus.backups.repositories.both = {
@@ -207,17 +207,17 @@ pkgs.testers.runNixOSTest {
 
     with subtest("the copy is created on the server, chunked like the local repository"):
         machine.wait_until_succeeds(
-            "systemctl is-active backups-init-offsite.service || systemctl restart backups-init-offsite.service",
+            "systemctl is-active stratus-backups-init-offsite.service || systemctl restart stratus-backups-init-offsite.service",
             timeout=120,
         )
         here = json.loads(machine.succeed(f"{local} cat config"))
         there = json.loads(offsite("cat config"))
         assert here["chunker_polynomial"] == there["chunker_polynomial"], (here, there)
-        out = machine.succeed("journalctl -u backups-init-offsite.service -o cat")
+        out = machine.succeed("journalctl -u stratus-backups-init-offsite.service -o cat")
         assert "chunked like usb" in out, out
 
     with subtest("items back up once, locally; nothing is sent until the copy runs"):
-        machine.succeed("systemctl start backups-job-nightly.service")
+        machine.succeed("systemctl start stratus-backups-job-nightly.service")
         machine.wait_until_succeeds("! systemctl list-jobs --no-legend | grep -q backup-", timeout=120)
         assert tags(json.loads(machine.succeed(f"{local} snapshots --json"))) == [
             "inventory:music", "item:docs", "item:music", "item:photos"
@@ -225,18 +225,18 @@ pkgs.testers.runNixOSTest {
         assert json.loads(offsite("snapshots --json")) == []
 
     with subtest("the copy takes only its tiers, and the bulk item's inventory"):
-        machine.succeed("systemctl start backups-copy-offsite.service")
+        machine.succeed("systemctl start stratus-backups-copy-offsite.service")
         assert tags(json.loads(offsite("snapshots --json"))) == ["inventory:music", "item:docs"]
         inv = offsite("dump latest /music.inventory.jsonl --tag inventory:music")
         rows = [json.loads(l) for l in inv.splitlines()]
         assert rows[0]["item"] == "music", rows
         assert [r["path"] for r in rows[1:]] == ["/srv/music/a.flac"], rows
-        out = machine.succeed("journalctl -u backups-copy-offsite.service -o cat")
+        out = machine.succeed("journalctl -u stratus-backups-copy-offsite.service -o cat")
         assert "2 new snapshots copied from usb (critical)" in out, out
 
     with subtest("a second copy sends only what's new"):
-        machine.succeed("systemctl start backups-copy-offsite.service")
-        out = machine.succeed("journalctl -u backups-copy-offsite.service -o cat")
+        machine.succeed("systemctl start stratus-backups-copy-offsite.service")
+        out = machine.succeed("journalctl -u stratus-backups-copy-offsite.service -o cat")
         assert "0 new snapshots copied" in out, out
         assert len(json.loads(offsite("snapshots --json"))) == 2
 
@@ -245,7 +245,7 @@ pkgs.testers.runNixOSTest {
         assert 'stratus_backup_copy_last_run_success{repository="offsite",from="usb"} 1' in out, out
 
     with subtest("the host never prunes the copy, and the server refuses deletions"):
-        machine.fail("systemctl cat backups-prune-offsite.service")
+        machine.fail("systemctl cat stratus-backups-prune-offsite.service")
         snap = json.loads(offsite("snapshots --json"))[0]["id"]
         machine.fail(f"{creds} restic -r {remote} -p {keys}/offsite forget {snap}")
         assert len(json.loads(offsite("snapshots --json"))) == 2
@@ -259,13 +259,13 @@ pkgs.testers.runNixOSTest {
 
     with subtest("an item comes back from the copy"):
         machine.succeed("echo v2 >/srv/docs/report.txt")
-        out = machine.succeed("backup-restore docs --from offsite --yes 2>&1")
+        out = machine.succeed("stratus-restore docs --from offsite --yes 2>&1")
         assert "from offsite" in out, out
         assert machine.succeed("cat /srv/docs/report.txt").strip() == "v1"
         # Its safety backup went there too: the server takes additions.
         assert "pre-restore" in {t for s in json.loads(offsite("snapshots --json")) for t in s["tags"]}
         # Photos never went there.
-        out = machine.fail("backup-restore photos --from offsite --yes 2>&1")
+        out = machine.fail("stratus-restore photos --from offsite --yes 2>&1")
         assert "isn't in offsite" in out, out
   '';
 }

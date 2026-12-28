@@ -83,7 +83,7 @@ or over SSH.
 With [backups](backups.md#what-stratus-backs-up) on, Gitea is the `gitea` item:
 its folder (repositories, LFS objects, attachments), folders moved out of it,
 and a copy of its database made while Gitea runs (SQLite, or PostgreSQL when
-this host made the database). `backup-restore gitea` puts all of it back.
+this host made the database). `stratus-restore gitea` puts all of it back.
 
 ## Moving an existing Gitea over
 

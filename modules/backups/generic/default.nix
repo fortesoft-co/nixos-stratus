@@ -2,15 +2,15 @@
 # foundation or the apps (stratus's wiring sits next to this folder).
 #
 # Units, per name:
-#   backup-<item>.service            backs one item up to its repositories
-#   backups-job-<job>.{timer,service} starts a job's items, one after another
-#   backups-init-<repo>.service       creates and opens a repository
-#   backups-copy-<repo>.{timer,service}   copies snapshots into a copy
-#   backups-prune-<repo>.{timer,service}  forgets by retention, prunes
+#   stratus-backup-<item>.service            backs one item up to its repositories
+#   stratus-backups-job-<job>.{timer,service} starts a job's items, one after another
+#   stratus-backups-init-<repo>.service       creates and opens a repository
+#   stratus-backups-copy-<repo>.{timer,service}   copies snapshots into a copy
+#   stratus-backups-prune-<repo>.{timer,service}  forgets by retention, prunes
 #                                         (none when appendOnly)
-#   backups-check-<repo>.{timer,service}  checks the repository
+#   stratus-backups-check-<repo>.{timer,service}  checks the repository
 #
-# And backup-restore, the command that puts an item back.
+# And stratus-restore, the command that puts an item back.
 #
 # A job's items are ordered with After= only: one failing never stops the
 # next. Nothing touches a repository whose disk isn't mounted.
@@ -131,7 +131,7 @@ let
 
   itemSpec = name: item: specFile "item" name { item = itemData name item; };
 
-  # Every item, for backup-restore.
+  # Every item, for stratus-restore.
   allSpec = specFile "restore" "all" {
     items = mapAttrs itemData items;
     order = concatMap itemsOf (attrNames cfg.jobs);
@@ -139,7 +139,7 @@ let
   };
 
   restoreCommand = pkgs.writeShellApplication {
-    name = "backup-restore";
+    name = "stratus-restore";
     runtimeInputs = [
       cfg.package
       pkgs.rsync
@@ -180,11 +180,11 @@ let
   # Every unit here: after ZFS's own mounts, which systemd doesn't wait for
   # through RequiresMountsFor.
   unitNames =
-    map (n: "backups-init-${n}") (attrNames cfg.repositories)
-    ++ map (n: "backups-check-${n}") (attrNames cfg.repositories)
-    ++ map (n: "backups-prune-${n}") (attrNames pruned)
-    ++ map (n: "backups-copy-${n}") (attrNames copies)
-    ++ map (n: "backup-${n}") (attrNames items);
+    map (n: "stratus-backups-init-${n}") (attrNames cfg.repositories)
+    ++ map (n: "stratus-backups-check-${n}") (attrNames cfg.repositories)
+    ++ map (n: "stratus-backups-prune-${n}") (attrNames pruned)
+    ++ map (n: "stratus-backups-copy-${n}") (attrNames copies)
+    ++ map (n: "stratus-backup-${n}") (attrNames items);
   # sftp: and rcloneServe need ssh, rclone: otherwise rclone.
   remoteTools =
     optional anyRemote pkgs.openssh
@@ -206,7 +206,7 @@ let
       order = itemsOf item.job;
       idx = lists.findFirstIndex (n: n == name) null order;
     in
-    if idx == 0 then [ ] else [ "backup-${elemAt order (idx - 1)}.service" ];
+    if idx == 0 then [ ] else [ "stratus-backup-${elemAt order (idx - 1)}.service" ];
 
   serviceDefaults = {
     path = [
@@ -402,7 +402,7 @@ in
       # items or repositories: the folder may be in memory, and an item
       # that never ran must show (as declared, and from when).
       (optionalAttrs (cfg.metricsDir != null) {
-        backups-metrics = {
+        stratus-backups-metrics = {
           description = "Write the backups' metrics";
           wantedBy = [ "multi-user.target" ];
           after = [
@@ -421,18 +421,18 @@ in
 
       (mapAttrs' (
         name: d:
-        nameValuePair "backups-init-${name}" (
+        nameValuePair "stratus-backups-init-${name}" (
           recursiveUpdate serviceDefaults {
             description = "Create and open the backup repository ${name}";
             wantedBy = [ "multi-user.target" ];
             wants =
               optionals (remote d) [ "network-online.target" ]
-              ++ optional (d.copyFrom != null) "backups-init-${d.copyFrom}.service";
+              ++ optional (d.copyFrom != null) "stratus-backups-init-${d.copyFrom}.service";
             after = [
               "local-fs.target"
             ]
             ++ optionals (remote d) [ "network-online.target" ]
-            ++ optional (d.copyFrom != null) "backups-init-${d.copyFrom}.service";
+            ++ optional (d.copyFrom != null) "stratus-backups-init-${d.copyFrom}.service";
             unitConfig.RequiresMountsFor = optional (d.path != null) d.path;
             serviceConfig.RemainAfterExit = true;
             script = run "init" (repoFile "init" name d);
@@ -443,14 +443,14 @@ in
 
       (mapAttrs' (
         name: item:
-        nameValuePair "backup-${name}" (
+        nameValuePair "stratus-backup-${name}" (
           recursiveUpdate serviceDefaults {
             description = "Back up ${name}";
             wants =
-              map (d: "backups-init-${d}.service") item.repositories
+              map (d: "stratus-backups-init-${d}.service") item.repositories
               ++ optional (any remote (known item)) "network-online.target";
             after =
-              map (d: "backups-init-${d}.service") item.repositories
+              map (d: "stratus-backups-init-${d}.service") item.repositories
               ++ optional (any remote (known item)) "network-online.target"
               ++ previous name item;
             unitConfig = {
@@ -465,13 +465,13 @@ in
 
       (mapAttrs' (
         name: _:
-        nameValuePair "backups-job-${name}" {
+        nameValuePair "stratus-backups-job-${name}" {
           description = "Start the ${name} backup job's items";
           serviceConfig.Type = "oneshot";
           restartIfChanged = false;
           script =
             let
-              units = map (i: "backup-${i}.service") (itemsOf name);
+              units = map (i: "stratus-backup-${i}.service") (itemsOf name);
             in
             if units == [ ] then
               "echo 'no items in this job'"
@@ -482,11 +482,11 @@ in
 
       (mapAttrs' (
         name: d:
-        nameValuePair "backups-prune-${name}" (
+        nameValuePair "stratus-backups-prune-${name}" (
           recursiveUpdate serviceDefaults {
             description = "Forget old snapshots and prune the backup repository ${name}";
-            requires = [ "backups-init-${name}.service" ];
-            after = [ "backups-init-${name}.service" ] ++ optional (remote d) "network-online.target";
+            requires = [ "stratus-backups-init-${name}.service" ];
+            after = [ "stratus-backups-init-${name}.service" ] ++ optional (remote d) "network-online.target";
             wants = optional (remote d) "network-online.target";
             unitConfig.RequiresMountsFor = optional (d.path != null) d.path;
             restartIfChanged = false;
@@ -497,16 +497,16 @@ in
 
       (mapAttrs' (
         name: d:
-        nameValuePair "backups-copy-${name}" (
+        nameValuePair "stratus-backups-copy-${name}" (
           recursiveUpdate serviceDefaults {
             description = "Copy snapshots into the backup repository ${name}";
             requires = [
-              "backups-init-${name}.service"
-              "backups-init-${d.copyFrom}.service"
+              "stratus-backups-init-${name}.service"
+              "stratus-backups-init-${d.copyFrom}.service"
             ];
             after = [
-              "backups-init-${name}.service"
-              "backups-init-${d.copyFrom}.service"
+              "stratus-backups-init-${name}.service"
+              "stratus-backups-init-${d.copyFrom}.service"
             ]
             ++ optional (remote d) "network-online.target";
             wants = optional (remote d) "network-online.target";
@@ -522,11 +522,11 @@ in
 
       (mapAttrs' (
         name: d:
-        nameValuePair "backups-check-${name}" (
+        nameValuePair "stratus-backups-check-${name}" (
           recursiveUpdate serviceDefaults {
             description = "Check the backup repository ${name}";
-            requires = [ "backups-init-${name}.service" ];
-            after = [ "backups-init-${name}.service" ] ++ optional (remote d) "network-online.target";
+            requires = [ "stratus-backups-init-${name}.service" ];
+            after = [ "stratus-backups-init-${name}.service" ] ++ optional (remote d) "network-online.target";
             wants = optional (remote d) "network-online.target";
             unitConfig.RequiresMountsFor = optional (d.path != null) d.path;
             restartIfChanged = false;
@@ -539,17 +539,17 @@ in
     systemd.timers = mkMerge [
       (mapAttrs' (
         name: job:
-        nameValuePair "backups-job-${name}" (
+        nameValuePair "stratus-backups-job-${name}" (
           timer job.schedule {
             Persistent = job.persistent;
             RandomizedDelaySec = job.randomizedDelay;
           }
         )
       ) (filterAttrs (name: _: itemsOf name != [ ]) cfg.jobs))
-      (mapAttrs' (name: d: nameValuePair "backups-prune-${name}" (timer d.prune.schedule { })) pruned)
-      (mapAttrs' (name: d: nameValuePair "backups-copy-${name}" (timer d.copy.schedule { })) copies)
+      (mapAttrs' (name: d: nameValuePair "stratus-backups-prune-${name}" (timer d.prune.schedule { })) pruned)
+      (mapAttrs' (name: d: nameValuePair "stratus-backups-copy-${name}" (timer d.copy.schedule { })) copies)
       (mapAttrs' (
-        name: d: nameValuePair "backups-check-${name}" (timer d.check.schedule { })
+        name: d: nameValuePair "stratus-backups-check-${name}" (timer d.check.schedule { })
       ) cfg.repositories)
     ];
   };

@@ -25,16 +25,16 @@ let
   serverPruned = attrNames (filterAttrs (_: c: c.repositoryPasswordFile != null) srv.clients);
   serverUnits = [
     "restic-rest-server.service"
-    "backups-server-setup.service"
+    "stratus-backups-server-setup.service"
   ]
-  ++ optional (cfg.metricsDir != null) "backups-server-metrics.service"
+  ++ optional (cfg.metricsDir != null) "stratus-backups-server-metrics.service"
   ++ concatMap (c: [
-    "backups-server-prune-${c}.service"
-    "backups-server-check-${c}.service"
+    "stratus-backups-server-prune-${c}.service"
+    "stratus-backups-server-check-${c}.service"
   ]) serverPruned;
   units =
-    map (n: "backup-${n}.service") items
-    ++ map (n: "backups-${n}.service") (
+    map (n: "stratus-backup-${n}.service") items
+    ++ map (n: "stratus-backups-${n}.service") (
       map (r: "init-${r}") repos
       ++ map (r: "check-${r}") repos
       ++ map (r: "prune-${r}") pruned
@@ -67,8 +67,8 @@ in
         optionals cfg.enable units ++ optionals srv.enable serverUnits ++ optional sanoid "sanoid.service";
       services.stratus.ntfy.alerts.routes.backups = {
         units = [
-          "backup-*"
-          "backups-*"
+          "stratus-backup-*"
+          "stratus-backups-*"
         ]
         ++ optional sanoid "sanoid.service"
         ++ optional srv.enable "restic-rest-server.service";

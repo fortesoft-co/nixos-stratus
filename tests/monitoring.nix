@@ -233,11 +233,11 @@ assert lib.all (u: lib.elem u plain.services.firn.alerts.units) [
 assert !(plain.services.stratus.monitoring.watch ? backups);
 assert withBackups.services.stratus.monitoring.watch.backups.rules != [ ];
 assert lib.all (u: lib.elem u withBackups.services.firn.alerts.units) [
-  "backup-ntfy.service"
-  "backup-grafana.service"
-  "backups-init-usb.service"
-  "backups-check-usb.service"
-  "backups-prune-usb.service"
+  "stratus-backup-ntfy.service"
+  "stratus-backup-grafana.service"
+  "stratus-backups-init-usb.service"
+  "stratus-backups-check-usb.service"
+  "stratus-backups-prune-usb.service"
 ];
 assert withBackups.services.stratus.backups.metricsDir == "/run/stratus-monitoring/textfile";
 assert withBackups.services.stratus.ntfy.alerts.routes.backups.topic == "alerts-backups";
@@ -248,10 +248,10 @@ assert withServer.services.firn.web.vhosts."backups.example.com".port == 8100;
 assert !withServer.services.firn.web.vhosts."backups.example.com".public;
 assert lib.all (u: lib.elem u withServer.services.firn.alerts.units) [
   "restic-rest-server.service"
-  "backups-server-setup.service"
-  "backups-server-metrics.service"
-  "backups-server-prune-laptop.service"
-  "backups-server-check-laptop.service"
+  "stratus-backups-server-setup.service"
+  "stratus-backups-server-metrics.service"
+  "stratus-backups-server-prune-laptop.service"
+  "stratus-backups-server-check-laptop.service"
 ];
 assert
   serverRules == [
@@ -494,16 +494,16 @@ pkgs.testers.runNixOSTest {
         assert machine.succeed("stat -c '%a %U' /run/stratus-monitoring-ntfy/auth.yml").strip() == "600 root"
 
     with subtest("a failing backup alerts at once, on its own topic"):
-        machine.wait_for_unit("backups-init-local.service")
-        machine.fail("systemctl start backup-fails.service")
+        machine.wait_for_unit("stratus-backups-init-local.service")
+        machine.fail("systemctl start stratus-backup-fails.service")
         machine.wait_until_succeeds(
-            f"curl -sf {reader} 'http://127.0.0.1:2586/alerts-backups/json?poll=1' | grep -F 'backup-fails.service failed'",
+            f"curl -sf {reader} 'http://127.0.0.1:2586/alerts-backups/json?poll=1' | grep -F 'stratus-backup-fails.service failed'",
             timeout=120,
         )
-        m = next(m for m in titles("alerts-backups") if "backup-fails.service failed" in m.get("title", ""))
+        m = next(m for m in titles("alerts-backups") if "stratus-backup-fails.service failed" in m.get("title", ""))
         assert "the database is down" in m["message"], m
         # Not the host's topic: the app's.
-        assert not any("backup-fails" in m.get("title", "") for m in titles("alerts-host"))
+        assert not any("stratus-backup-fails" in m.get("title", "") for m in titles("alerts-host"))
 
     with subtest("an item that never ran goes stale, from when it was declared"):
         machine.wait_until_succeeds(
@@ -514,7 +514,7 @@ pkgs.testers.runNixOSTest {
         machine.succeed(
             "jq '.local.firstSeen -= 7200' /var/lib/stratus-backups/items/never.json > /tmp/never.json"
             " && mv /tmp/never.json /var/lib/stratus-backups/items/never.json"
-            " && systemctl restart backups-metrics.service"
+            " && systemctl restart stratus-backups-metrics.service"
         )
         out = machine.wait_until_succeeds(
             f"curl -sf {reader} 'http://127.0.0.1:2586/alerts-backups/json?poll=1' | grep -F 'isn'",
@@ -525,7 +525,7 @@ pkgs.testers.runNixOSTest {
         assert "ntfy isn" not in out, out
 
     with subtest("a repository over its budget alerts; the backup still works"):
-        machine.succeed("systemctl start backup-small.service")
+        machine.succeed("systemctl start stratus-backup-small.service")
         machine.wait_until_succeeds(
             f"curl -sf {reader} 'http://127.0.0.1:2586/alerts-backups/json?poll=1' | grep -F 'local is over its budget'",
             timeout=300,

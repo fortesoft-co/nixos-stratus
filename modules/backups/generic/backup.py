@@ -18,7 +18,7 @@ from the local repository it copies.
 
 `check REPO.json`: check the repository, reading a share of its data.
 
-`restore ALL.json ARGS`: backup-restore. Restores a snapshot into a
+`restore ALL.json ARGS`: stratus-restore. Restores a snapshot into a
 working folder, shows what would change, asks, takes a safety backup of
 what's there (tagged pre-restore), stops the item's units, swaps the data
 in, runs the item's restore step, and starts the units again. With
@@ -300,7 +300,7 @@ def item_args(item, staging, filelist, kind):
 def usable(spec, d):
     mounted(d)
     if not exists(spec, d):
-        raise DestError(f"{d['name']}: no repository at {d['repository']} (see backups-init-{d['name']}.service)")
+        raise DestError(f"{d['name']}: no repository at {d['repository']} (see stratus-backups-init-{d['name']}.service)")
     if not os.path.isfile(d["passwordFile"]):
         raise DestError(f"{d['name']}: the password file {d['passwordFile']} doesn't exist")
 
@@ -720,7 +720,7 @@ def all_metrics(spec):
 
 def run_item(spec, item):
     try:
-        with item_lock(spec, item["name"], f"backup-{item['name']}.service"):
+        with item_lock(spec, item["name"], f"stratus-backup-{item['name']}.service"):
             results = backup_item(spec, item, item["repos"], "scheduled")
     except PrepareFailed as e:
         write_metrics(spec, item, {d["name"]: (False, {}, 0) for d in item["repos"]})
@@ -905,7 +905,7 @@ def restore_item(spec, item, d, snap, yes, safety):
     The snapshot is chosen before waiting for the item's lock: a backup
     finishing meanwhile doesn't change which one comes back."""
     log(f"{item['name']}: restoring {describe(snap)} from {d['name']}")
-    with item_lock(spec, item["name"], f"backup-restore (pid {os.getpid()})"):
+    with item_lock(spec, item["name"], f"stratus-restore (pid {os.getpid()})"):
         _restore_item(spec, item, d, snap, yes, safety)
 
 
@@ -964,18 +964,18 @@ def _restore_item(spec, item, d, snap, yes, safety):
             r = subprocess.run([item["restore"]], env={**os.environ, "BACKUP_STAGING": staging}, cwd=work)
             if r.returncode != 0:
                 raise RestoreError(f"{name}: its restore step failed ({r.returncode})"
-                                   + (f"; undo with: backup-restore {name} --snapshot {undo} --no-safety-backup --yes" if undo else ""))
+                                   + (f"; undo with: stratus-restore {name} --snapshot {undo} --no-safety-backup --yes" if undo else ""))
     finally:
         start_units(stopped)
     shutil.rmtree(work, ignore_errors=True)
     log(f"{name}: restored {describe(snap)}"
-        + (f"; undo with: backup-restore {name} --snapshot {undo} --no-safety-backup" if undo else ""))
+        + (f"; undo with: stratus-restore {name} --snapshot {undo} --no-safety-backup" if undo else ""))
 
 
 def restore(spec, argv):
     import argparse
 
-    ap = argparse.ArgumentParser(prog="backup-restore", description="Restore backed-up items.")
+    ap = argparse.ArgumentParser(prog="stratus-restore", description="Restore backed-up items.")
     ap.add_argument("items", nargs="*", metavar="item", help="the items to restore, in this order")
     ap.add_argument("--all", action="store_true", help="every item, in order (disaster recovery)")
     ap.add_argument("--snapshot", default="latest", help="snapshot ID (default: the latest backup); one item only")
@@ -986,7 +986,7 @@ def restore(spec, argv):
     ap.add_argument("--no-safety-backup", action="store_true", help="don't back up what's there first")
     a = ap.parse_args(argv)
     if os.geteuid() != 0:
-        fail("backup-restore runs as root")
+        fail("stratus-restore runs as root")
     if a.all == bool(a.items):
         fail("name the items to restore, or --all")
 

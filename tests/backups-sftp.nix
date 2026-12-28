@@ -65,11 +65,11 @@ in
 assert failed sftp == [ ];
 assert failed served == [ ];
 # ssh is there for both; rclone only where rclone runs here.
-assert lib.elem pkgs.openssh sftp.systemd.services.backup-docs.path;
-assert lib.elem pkgs.openssh served.systemd.services.backups-copy-box.path;
-assert !lib.elem pkgs.rclone served.systemd.services.backups-copy-box.path;
+assert lib.elem pkgs.openssh sftp.systemd.services.stratus-backup-docs.path;
+assert lib.elem pkgs.openssh served.systemd.services.stratus-backups-copy-box.path;
+assert !lib.elem pkgs.rclone served.systemd.services.stratus-backups-copy-box.path;
 # Off the host: append-only, so never pruned from here.
-assert !(served.systemd.services ? backups-prune-box);
+assert !(served.systemd.services ? stratus-backups-prune-box);
 # Nonsense refused.
 assert hasMessage (evalWith {
   services.stratus.backups.repositories.box.url = "sftp://backup@box.example.com:23//restic";
@@ -234,8 +234,8 @@ pkgs.testers.runNixOSTest {
     host.wait_for_unit("multi-user.target")
 
     with subtest("backs up over SFTP, to the server whose host key it knows"):
-        host.succeed("systemctl restart backups-init-local.service backups-init-box.service")
-        host.succeed("systemctl start backup-docs.service")
+        host.succeed("systemctl restart stratus-backups-init-local.service stratus-backups-init-box.service")
+        host.succeed("systemctl start stratus-backup-docs.service")
         box.succeed("test -e /home/backup/restic/config")
         host.succeed(sftp_restic("snapshots --json") + " | jq -e 'length == 1'")
         assert host.succeed(sftp_restic("dump latest /srv/docs/a")).strip() == "v1"
@@ -244,13 +244,13 @@ pkgs.testers.runNixOSTest {
         host.fail("ssh -o BatchMode=yes -p 23 backup@box true")
 
     with subtest("a server answering with another host key is refused"):
-        host.fail("systemctl restart backups-init-impostor.service")
-        host.succeed("journalctl -u backups-init-impostor.service -o cat | grep -F 'Host key verification failed'")
+        host.fail("systemctl restart stratus-backups-init-impostor.service")
+        host.succeed("journalctl -u stratus-backups-init-impostor.service -o cat | grep -F 'Host key verification failed'")
         box.fail("test -e /home/backup/impostor")
 
     with subtest("a copy through rclone serve restic: append-only, enforced by the server"):
-        host.succeed("systemctl restart backups-init-served.service")
-        host.succeed("systemctl start backups-copy-served.service")
+        host.succeed("systemctl restart stratus-backups-init-served.service")
+        host.succeed("systemctl start stratus-backups-copy-served.service")
         box.succeed("test -e /home/served/restic/config")
         host.succeed(served_restic("snapshots --json") + " | jq -e 'length == 1'")
         # The host can't forget there, nor delete with that key over SSH.
@@ -261,14 +261,14 @@ pkgs.testers.runNixOSTest {
         box.succeed("test -e /home/served/restic/config")
         host.succeed(served_restic("snapshots --json") + " | jq -e 'length == 1'")
         # And it keeps adding.
-        host.succeed("echo v2 >/srv/docs/a && systemctl start backup-docs.service")
-        host.succeed("systemctl start backups-copy-served.service")
+        host.succeed("echo v2 >/srv/docs/a && systemctl start stratus-backup-docs.service")
+        host.succeed("systemctl start stratus-backups-copy-served.service")
         host.succeed(served_restic("snapshots --json") + " | jq -e 'length == 2'")
 
     with subtest("an unreadable key is said"):
         host.succeed("mv /etc/box-key /etc/box-key.away")
-        host.fail("systemctl start backup-docs.service")
-        host.succeed("journalctl -u backup-docs.service -o cat | grep -F 'box: its SSH key /etc/box-key can'")
+        host.fail("systemctl start stratus-backup-docs.service")
+        host.succeed("journalctl -u stratus-backup-docs.service -o cat | grep -F 'box: its SSH key /etc/box-key can'")
         host.succeed("mv /etc/box-key.away /etc/box-key")
   '';
 }

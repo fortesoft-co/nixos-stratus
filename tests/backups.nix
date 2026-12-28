@@ -7,7 +7,7 @@
 # the recovery secret opens every repository; nothing touches a repository
 # whose disk isn't mounted, so no repository is made under a bare mount
 # point (what happened to two of ultracore's on 2026-07-11); results are
-# written as metrics; prune and check run. backup-restore puts an item
+# written as metrics; prune and check run. stratus-restore puts an item
 # back: it shows what would change and won't go ahead unasked, takes a
 # safety backup first, stops the item's units, swaps the data in, runs the
 # restore step, starts the units, and the safety backup undoes it; files
@@ -52,9 +52,9 @@ let
   hasMessage = cfg: s: lib.any (m: lib.hasInfix s m) (failed cfg);
 in
 assert !(alone.options.services ? firn);
-assert alone.config.systemd.services ? "backup-documents";
-assert alone.config.systemd.services ? "backups-init-usb";
-assert alone.config.systemd.timers ? "backups-job-nightly";
+assert alone.config.systemd.services ? "stratus-backup-documents";
+assert alone.config.systemd.services ? "stratus-backups-init-usb";
+assert alone.config.systemd.timers ? "stratus-backups-job-nightly";
 assert alone.config.services.stratus.backups.repositories.usb.mountPoint == "/mnt/backup";
 assert lib.any (lib.hasInfix "recoveryKeyFile is not set") alone.config.warnings;
 assert hasMessage (standalone {
@@ -198,7 +198,7 @@ pkgs.testers.runNixOSTest {
 
     def run_job():
         # The job only queues its items; done when none is queued or running.
-        machine.succeed("systemctl start backups-job-nightly.service")
+        machine.succeed("systemctl start stratus-backups-job-nightly.service")
         machine.wait_until_succeeds("! systemctl list-jobs --no-legend | grep -q backup-", timeout=300)
 
     # Finished oneshots are unloaded, so `systemctl show` forgets them: the
@@ -216,8 +216,8 @@ pkgs.testers.runNixOSTest {
     machine.succeed("head -c 2000000 /dev/urandom >/srv/data/docs/big.bin")
 
     with subtest("repositories are created on their disks, with a password made for each"):
-        machine.wait_for_unit("backups-init-disk.service")
-        machine.wait_for_unit("backups-init-local.service")
+        machine.wait_for_unit("stratus-backups-init-disk.service")
+        machine.wait_for_unit("stratus-backups-init-local.service")
         machine.succeed("test -f /mnt/disk/restic/config && test -f /var/lib/backup-local/config")
         assert machine.succeed(f"stat -c '%a %U' {keys}").strip() == "700 root"
         assert machine.succeed(f"stat -c '%a %U' {keys}/disk").strip() == "600 root"
@@ -227,14 +227,14 @@ pkgs.testers.runNixOSTest {
             restic(dest, repo, "cat config", password="/etc/backup-recovery")
 
     with subtest("a disk that isn't mounted gets no repository"):
-        assert machine.succeed("systemctl is-failed backups-init-pool.service").strip() == "failed"
+        assert machine.succeed("systemctl is-failed stratus-backups-init-pool.service").strip() == "failed"
         machine.succeed("mkdir -p /srv/pool")
-        machine.fail("systemctl restart backups-init-pool.service")
+        machine.fail("systemctl restart stratus-backups-init-pool.service")
         assert machine.succeed("ls -A /srv/pool").strip() == ""
-        out = machine.succeed("journalctl -u backups-init-pool.service")
+        out = machine.succeed("journalctl -u stratus-backups-init-pool.service")
         assert "/srv/pool isn't mounted" in out, out
         # Its metric names its own disk, not the one under the mount point.
-        machine.succeed("systemctl restart backups-metrics.service")
+        machine.succeed("systemctl restart stratus-backups-metrics.service")
         out = machine.succeed("cat /var/lib/metrics/backups-repo-pool.prom")
         assert 'stratus_backup_storage_info{repository="pool",mountpoint="/srv/pool"} 1' in out, out
         out = machine.succeed("cat /var/lib/metrics/backups-repo-local.prom")
@@ -242,10 +242,10 @@ pkgs.testers.runNixOSTest {
 
     with subtest("a job runs every item, past one that fails"):
         run_job()
-        assert outcome("backup-broken.service", "Back up broken") == "failed"
+        assert outcome("stratus-backup-broken.service", "Back up broken") == "failed"
         for u in ["db", "docs", "music"]:
-            assert outcome(f"backup-{u}.service", f"Back up {u}") == "success", u
-        out = machine.succeed("journalctl -u backup-broken.service")
+            assert outcome(f"stratus-backup-{u}.service", f"Back up {u}") == "success", u
+        out = machine.succeed("journalctl -u stratus-backup-broken.service")
         assert "the database is down" in out and "prepare failed" in out, out
 
     with subtest("filters shape the snapshot"):
@@ -275,42 +275,42 @@ pkgs.testers.runNixOSTest {
         assert machine.succeed("stat -c %a /var/lib/metrics/backup-docs.prom").strip() == "644"
 
     with subtest("one repository failing doesn't stop the others"):
-        machine.fail("systemctl start backup-split.service")
+        machine.fail("systemctl start stratus-backup-split.service")
         assert len(snapshots("local", "/var/lib/backup-local", "split")) == 1
-        out = machine.succeed("journalctl -u backup-split.service")
+        out = machine.succeed("journalctl -u stratus-backup-split.service")
         assert "failed for pool" in out, out
 
     with subtest("a backup whose disk fails to mount writes nothing under the mount point"):
         machine.succeed("umount /mnt/disk && systemctl mask --runtime mnt-disk.mount")
-        machine.fail("systemctl start backup-music.service")
+        machine.fail("systemctl start stratus-backup-music.service")
         assert machine.succeed("ls -A /mnt/disk").strip() == ""
-        machine.fail("systemctl restart backups-init-disk.service")
+        machine.fail("systemctl restart stratus-backups-init-disk.service")
         assert machine.succeed("ls -A /mnt/disk").strip() == ""
         machine.succeed("systemctl unmask --runtime mnt-disk.mount && systemctl start mnt-disk.mount")
-        machine.succeed("systemctl restart backups-init-disk.service")
-        machine.succeed("systemctl start backup-music.service")
+        machine.succeed("systemctl restart stratus-backups-init-disk.service")
+        machine.succeed("systemctl start stratus-backup-music.service")
         assert len(snapshots("disk", "/mnt/disk/restic", "music")) == 2
 
     with subtest("a password is never replaced; a lost one is made again with the recovery secret"):
         machine.succeed(f"cp {keys}/local /root/local-key")
         machine.succeed(f": >{keys}/local")
-        machine.fail("systemctl restart backups-init-local.service")
-        assert "is empty" in machine.succeed("journalctl -u backups-init-local.service")
+        machine.fail("systemctl restart stratus-backups-init-local.service")
+        assert "is empty" in machine.succeed("journalctl -u stratus-backups-init-local.service")
         # Gone, as on a rebuilt host: a new one, added with the recovery secret.
         machine.succeed(f"rm {keys}/local")
-        machine.succeed("systemctl restart backups-init-local.service")
-        assert "added with the recovery secret" in machine.succeed("journalctl -u backups-init-local.service")
+        machine.succeed("systemctl restart stratus-backups-init-local.service")
+        assert "added with the recovery secret" in machine.succeed("journalctl -u stratus-backups-init-local.service")
         assert machine.succeed(f"stat -c '%a %U' {keys}/local").strip() == "600 root"
         machine.fail(f"cmp -s {keys}/local /root/local-key")
         restic("local", "/var/lib/backup-local", "cat config")
         # The old password still opens it: nothing was replaced.
         restic("local", "/var/lib/backup-local", "cat config", password="/root/local-key")
         machine.succeed(f"cp /root/local-key {keys}/local")
-        machine.succeed("systemctl restart backups-init-local.service")
+        machine.succeed("systemctl restart stratus-backups-init-local.service")
 
     with subtest("prune and check run"):
-        machine.succeed("systemctl start backups-prune-local.service")
-        machine.succeed("systemctl start backups-check-local.service")
+        machine.succeed("systemctl start stratus-backups-prune-local.service")
+        machine.succeed("systemctl start stratus-backups-check-local.service")
         assert len(snapshots("local", "/var/lib/backup-local", "docs")) == 1
 
     def read(path):
@@ -321,26 +321,26 @@ pkgs.testers.runNixOSTest {
 
     with subtest("restore: nothing replaced without --yes"):
         machine.succeed("echo v1 >/srv/app/files/a && echo keep >/srv/app/files/b && echo v1 >/srv/app/db/value")
-        machine.succeed("systemctl start backup-app.service")
+        machine.succeed("systemctl start stratus-backup-app.service")
         machine.succeed("cp -p /srv/app/files/a /tmp/a.ref")
         machine.succeed("echo v2 >/srv/app/files/a && rm /srv/app/files/b && echo new >/srv/app/files/c && echo v2 >/srv/app/db/value")
         # Changed at the same size, its time set back to the backed-up
         # file's: still found, and put back.
         machine.succeed("touch -r /tmp/a.ref /srv/app/files/a")
-        out = machine.fail("backup-restore app </dev/null 2>&1")
+        out = machine.fail("stratus-restore app </dev/null 2>&1")
         assert "--yes" in out, out
         assert read("/srv/app/files/a") == "v2" and read("/srv/app/db/value") == "v2"
         # Showing what would change creates nothing either: a folder that's
         # gone stays gone (a root-owned folder would lock the app out of it).
         machine.succeed("mv /srv/app/files /srv/app/files.away")
-        out = machine.fail("backup-restore app </dev/null 2>&1")
+        out = machine.fail("stratus-restore app </dev/null 2>&1")
         assert "/srv/app/files: + a" in out, out
         machine.fail("test -e /srv/app/files")
         machine.succeed("mv /srv/app/files.away /srv/app/files")
 
     with subtest("restore: a safety backup first, the units stopped and started, the data and dump back"):
         before = starts()
-        out = machine.succeed("backup-restore app --yes 2>&1")
+        out = machine.succeed("stratus-restore app --yes 2>&1")
         assert "deleting" in out and "safety backup" in out, out
         assert read("/srv/app/files/a") == "v1" and read("/srv/app/files/b") == "keep"
         machine.fail("test -e /srv/app/files/c")
@@ -349,34 +349,34 @@ pkgs.testers.runNixOSTest {
         assert starts() == before + 1, (before, starts())
         safety = [s for s in snapshots("local", "/var/lib/backup-local", "app") if "pre-restore" in s["tags"]]
         assert len(safety) == 1, safety
-        undo = out.split("undo with: backup-restore app --snapshot ")[1].split()[0]
+        undo = out.split("undo with: stratus-restore app --snapshot ")[1].split()[0]
         assert safety[0]["short_id"] == undo, (safety, undo)
 
     with subtest("restore: the safety backup undoes it, and latest means the latest scheduled backup"):
-        machine.succeed(f"backup-restore app --snapshot {undo} --no-safety-backup --yes")
+        machine.succeed(f"stratus-restore app --snapshot {undo} --no-safety-backup --yes")
         assert read("/srv/app/files/a") == "v2" and read("/srv/app/db/value") == "v2"
         machine.succeed("test -e /srv/app/files/c")
         machine.fail("test -e /srv/app/files/b")
-        machine.succeed("backup-restore app --no-safety-backup --yes")
+        machine.succeed("stratus-restore app --no-safety-backup --yes")
         assert read("/srv/app/files/a") == "v1" and read("/srv/app/db/value") == "v1"
 
     with subtest("restore: files into a folder, nothing live touched"):
         machine.succeed("echo changed >/srv/data/docs/a.txt")
-        machine.succeed("backup-restore docs --path /srv/data/docs/a.txt --target /tmp/out")
+        machine.succeed("stratus-restore docs --path /srv/data/docs/a.txt --target /tmp/out")
         assert read("/tmp/out/srv/data/docs/a.txt") == "kept"
         assert read("/srv/data/docs/a.txt") == "changed"
-        machine.succeed("backup-restore docs --from disk --target /tmp/out2")
+        machine.succeed("stratus-restore docs --from disk --target /tmp/out2")
         machine.succeed("test -f /tmp/out2/srv/data/docs/a.txt")
 
     with subtest("restore: a filtered item is laid over what's there"):
         machine.succeed("echo changed >/srv/data/music/a.flac && echo new >/srv/data/music/new.mp3")
-        machine.succeed("backup-restore music --yes --no-safety-backup")
+        machine.succeed("stratus-restore music --yes --no-safety-backup")
         assert read("/srv/data/music/a.flac") == "flac"
         machine.succeed("test -e /srv/data/music/new.mp3 && test -e /srv/data/music/b.mp3")
 
     with subtest("restore --all: every item it can, and says which it couldn't"):
         machine.succeed("echo v3 >/srv/app/files/a")
-        out = machine.fail("backup-restore --all --yes --no-safety-backup 2>&1")
+        out = machine.fail("stratus-restore --all --yes --no-safety-backup 2>&1")
         assert "not restored: broken" in out, out
         assert read("/srv/app/files/a") == "v1"
         assert read("/srv/data/docs/a.txt") == "kept"
@@ -395,10 +395,10 @@ pkgs.testers.runNixOSTest {
         # back it up slowly.
         asked_for = latest_scheduled("app")
         machine.succeed("echo v4 >/srv/app/files/a && echo v4 >/srv/app/db/value && touch /srv/app/slow")
-        machine.succeed("systemctl start --no-block backup-app.service")
-        machine.wait_until_succeeds("grep -q backup-app.service /var/lib/stratus-backups/locks/app.lock")
-        out = machine.succeed("backup-restore app --yes 2>&1")
-        assert "waiting for backup-app.service" in out, out
+        machine.succeed("systemctl start --no-block stratus-backup-app.service")
+        machine.wait_until_succeeds("grep -q stratus-backup-app.service /var/lib/stratus-backups/locks/app.lock")
+        out = machine.succeed("stratus-restore app --yes 2>&1")
+        assert "waiting for stratus-backup-app.service" in out, out
         assert f"restoring backup {asked_for['short_id']}" in out, out
         assert read("/srv/app/files/a") == "v1" and read("/srv/app/db/value") == "v1"
         # The backup it waited for finished whole: v4, dump included.
@@ -410,29 +410,29 @@ pkgs.testers.runNixOSTest {
         machine.succeed("echo v5 >/srv/app/files/a && echo v5 >/srv/app/db/value")
         machine.succeed(
             "systemd-run --no-block --unit=test-restore sh -c"
-            " '/run/current-system/sw/bin/backup-restore app --snapshot " + taken["short_id"]
+            " '/run/current-system/sw/bin/stratus-restore app --snapshot " + taken["short_id"]
             + " --yes >/tmp/restore.log 2>&1; echo $? >/tmp/restore.rc'"
         )
         machine.wait_until_succeeds(
-            "grep -q backup-restore /var/lib/stratus-backups/locks/app.lock || test -f /tmp/restore.rc", timeout=60
+            "grep -q stratus-restore /var/lib/stratus-backups/locks/app.lock || test -f /tmp/restore.rc", timeout=60
         )
         machine.fail("test -f /tmp/restore.rc")
-        machine.succeed("systemctl start backup-app.service")
+        machine.succeed("systemctl start stratus-backup-app.service")
         machine.wait_until_succeeds("test -f /tmp/restore.rc")
         assert read("/tmp/restore.rc") == "0", read("/tmp/restore.log")
-        assert "waiting for backup-restore" in machine.succeed("journalctl -u backup-app.service")
+        assert "waiting for stratus-restore" in machine.succeed("journalctl -u stratus-backup-app.service")
         assert read("/srv/app/files/a") == "v4" and read("/srv/app/db/value") == "v4"
         after = latest_scheduled("app")
         assert dumped(after, "/srv/app/files/a") == "v4" and dumped(after, staged_db) == "v4"
         machine.succeed("rm /srv/app/slow")
 
     with subtest("prune keeps the safety backup by its own retention"):
-        machine.succeed("systemctl start backups-prune-local.service")
+        machine.succeed("systemctl start stratus-backups-prune-local.service")
         assert any("pre-restore" in s["tags"] for s in snapshots("local", "/var/lib/backup-local", "app"))
 
     with subtest("timers: one per job with items, prune and check per repository"):
         out = machine.succeed("systemctl list-timers --all --no-legend")
-        for t in ["backups-job-nightly", "backups-job-weekly", "backups-prune-disk", "backups-check-local"]:
+        for t in ["stratus-backups-job-nightly", "stratus-backups-job-weekly", "stratus-backups-prune-disk", "stratus-backups-check-local"]:
             assert t in out, (t, out)
   '';
 }
